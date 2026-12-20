@@ -568,10 +568,25 @@ document.addEventListener('DOMContentLoaded', () => {
     const largeTextSizeInput = document.getElementById('largeTextSizeThresholdInput');
     const largeTextSizeSlider = document.getElementById('largeTextSizeThresholdSlider');
 
+    const transparencyWarn = document.getElementById('transparencyExtremeWarn');
+    const heuristicWarn = document.getElementById('heuristicExtremeWarn');
+
+    function updateExtremeThresholdWarnings() {
+        if (transparencyWarn && transparencyInput) {
+            const val = parseFloat(transparencyInput.value);
+            transparencyWarn.classList.toggle('hidden', isNaN(val) || val < 1);
+        }
+        if (heuristicWarn && heuristicInput) {
+            const val = parseFloat(heuristicInput.value);
+            heuristicWarn.classList.toggle('hidden', isNaN(val) || val > 0);
+        }
+    }
+
     // 雙向綁定：透明度滑桿與輸入框
     if (transparencySlider && transparencyInput) {
         transparencySlider.addEventListener('input', (e) => {
             transparencyInput.value = e.target.value;
+            updateExtremeThresholdWarnings();
         });
         transparencyInput.addEventListener('input', (e) => {
             let val = parseFloat(e.target.value);
@@ -580,6 +595,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (val > 1) val = 1;
                 transparencySlider.value = val;
             }
+            updateExtremeThresholdWarnings();
         });
     }
 
@@ -587,6 +603,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (heuristicSlider && heuristicInput) {
         heuristicSlider.addEventListener('input', (e) => {
             heuristicInput.value = e.target.value;
+            updateExtremeThresholdWarnings();
         });
         heuristicInput.addEventListener('input', (e) => {
             let val = parseFloat(e.target.value);
@@ -595,6 +612,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (val > 1) val = 1;
                 heuristicSlider.value = val;
             }
+            updateExtremeThresholdWarnings();
         });
     }
 
@@ -633,6 +651,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (heuristicSlider) heuristicSlider.value = HEURISTIC_THRESHOLD;
         if (largeTextSizeInput) largeTextSizeInput.value = LARGE_TEXT_SIZE_THRESHOLD;
         if (largeTextSizeSlider) largeTextSizeSlider.value = LARGE_TEXT_SIZE_THRESHOLD;
+        updateExtremeThresholdWarnings();
         modal.classList.add('active');
 
         // 開啟時立即觸發高度適應，避免內容過長出現捲軸 (微幅延遲確保渲染計算精確)
@@ -666,6 +685,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (await customConfirm('確定要將「高透明度特徵門檻」回復為預設值嗎？')) {
             transparencyInput.value = DEFAULT_TRANSPARENCY_THRESHOLD;
             if (transparencySlider) transparencySlider.value = DEFAULT_TRANSPARENCY_THRESHOLD;
+            updateExtremeThresholdWarnings();
         }
     });
 
@@ -675,6 +695,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (await customConfirm('確定要將「高頻特徵門檻」回復為預設值嗎？')) {
                 heuristicInput.value = DEFAULT_HEURISTIC_THRESHOLD;
                 if (heuristicSlider) heuristicSlider.value = DEFAULT_HEURISTIC_THRESHOLD;
+                updateExtremeThresholdWarnings();
             }
         });
     }
@@ -769,7 +790,7 @@ async function openObjectPreview(strategyType, key, entry) {
                 const targetPage =
                     entry.drawnPages && entry.drawnPages.length > 0 ? entry.drawnPages[0] : entry.pages[0];
                 objectPreviewTitle.innerHTML = `🔍 表單外部物件預覽：/${escapeHTML(entry.keyName.replace(/^\//, ''))} (第 ${targetPage} 頁)`;
-                return await generateFormXObjectPreviewUrl(entry.keyName, targetPage - 1);
+                return await generateFormXObjectPreviewUrl(entry.keyName, targetPage - 1, key);
             },
             imageXObjectItem: async () => {
                 const targetPage =

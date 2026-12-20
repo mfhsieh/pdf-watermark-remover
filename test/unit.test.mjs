@@ -63,9 +63,13 @@ function createSandbox() {
             HEURISTIC_THRESHOLD,
             LARGE_TEXT_SIZE_THRESHOLD,
             currentRebuildErrors,
+            currentResidualWarnings,
             DEFAULT_KEY_KEYWORDS,
         });
-        this.__resetRebuildErrors = () => { currentRebuildErrors = 0; };
+        this.__resetRebuildErrors = () => {
+            currentRebuildErrors = 0;
+            currentResidualWarnings = 0;
+        };
         `,
         sandbox
     );
@@ -93,6 +97,16 @@ test('maskContentStream: preserves exact length and masks literals, hex, comment
     // 應只剩下真正位於指令區的 1 個 /Fm0 Do
     const fmMatches = masked.match(/\/Fm0\s+Do\b/g) || [];
     assert.equal(fmMatches.length, 1);
+
+    // 名稱 token (/BI, /Q, /EMC) 不得誤觸發 inline image 或算符
+    const nameTokenStream = 'q /BI Do /Q gs /EMC Do Q';
+    const maskedNames = ctx.maskContentStream(nameTokenStream);
+    assert.equal(maskedNames, nameTokenStream, '/BI /Q /EMC 不應被當成 inline image 或算符遮罩');
+
+    // 未閉合的 BI ... ID（找不到 EI）不應盲目遮罩到串流結尾
+    const unclosedBi = 'BI /W 1 /H 1 ID abc /Fm0 Do';
+    const maskedUnclosed = ctx.maskContentStream(unclosedBi);
+    assert.ok(maskedUnclosed.includes('/Fm0 Do'), '未閉合的 inline image 不應把後續指令全部遮罩');
 });
 
 test('isSuspectContentText & isSuspectKeyName: word boundary, inline image stripping, and default keys', () => {
@@ -102,7 +116,7 @@ test('isSuspectContentText & isSuspectKeyName: word boundary, inline image strip
     assert.ok(!state.DEFAULT_KEY_KEYWORDS.includes('wm'), '預設鍵名清單應移除 wm');
     assert.ok(!state.DEFAULT_KEY_KEYWORDS.includes('copy'), '預設鍵名清單應移除 copy');
 
-    // 詞邊界：international 不應命中 internal；copyright 不應命中自訂 copy
+    // 詞邊界：international 不應命中 internal
     assert.equal(ctx.isSuspectContentText('(international conference) Tj'), false);
     assert.equal(ctx.isSuspectContentText('(internal memo) Tj'), true);
     assert.equal(ctx.isSuspectContentText('(CONFIDENTIAL)Tj'), true);
@@ -148,6 +162,22 @@ test('analyzeTextBlocks: handles Tm scaling, cm pre-multiply, negative Tf, hex T
     const r5 = ctx.analyzeTextBlocks(tjStream);
     assert.equal(r5.hits.length, 1);
     assert.equal(tjStream.slice(r5.hits[0].start, r5.hits[0].end), '[(A]) -10 (B)] TJ');
+
+    // 6. Tf 跨 BT 保留（前一個 BT 或 BT 外設定的 Tf 應延續到下一個 BT）
+    const crossBtStream = '/F1 100 Tf BT (CROSS_BT_WM) Tj ET';
+    const r6 = ctx.analyzeTextBlocks(crossBtStream);
+    assert.equal(r6.hits.length, 1, 'Tf 在 BT 外設定時仍應正確偵測');
+
+    // 7. Tr 3（不可見 OCR 隱藏文字層）不得被當成巨型浮水印
+    const ocrStream = 'BT /F1 120 Tf 3 Tr (INVISIBLE_OCR_TEXT) Tj 0 Tr (VISIBLE_BIG_WM) Tj ET';
+    const r7 = ctx.analyzeTextBlocks(ocrStream);
+    assert.equal(r7.hits.length, 1, '應跳過 Tr 3 不可見文字，僅命中 Tr 0 可見巨型文字');
+    assert.ok(ocrStream.slice(r7.hits[0].start, r7.hits[0].end).includes('VISIBLE_BIG_WM'));
+
+    // 8. /Q gs 單字母名稱不得干擾 q/Q 堆疊
+    const slashQStream = 'q 10 0 0 10 0 0 cm /Q gs BT /F1 12 Tf (STILL_SCALED) Tj ET Q';
+    const r8 = ctx.analyzeTextBlocks(slashQStream);
+    assert.equal(r8.hits.length, 1, '/Q gs 不得誤觸發 Q 彈出 CTM 堆疊');
 });
 
 test('removeDeletedReferencesFromText: protects literals/comments, counts nested BDC/BMC/EMC, reports residuals', () => {
@@ -171,17 +201,59 @@ test('removeDeletedReferencesFromText: protects literals/comments, counts nested
     assert.ok(res.text.includes('(KEEP ME) Tj'), 'OCG 後續正文應保留');
     assert.equal(ctx.__getState().currentRebuildErrors, 0);
 
-    // 測試未配對的殘留 OCG BDC 觸發事後警告
+    // 測試未配對的殘留 OCG BDC 與字典形式 /OC <<...>> BDC 計入 residualWarnings（而非 rebuildErrors）
     ctx.__resetRebuildErrors();
     ctx.removeDeletedReferencesFromText('/OC /OC0 BDC (UNCLOSED)', [], [], ['OC0'], false);
-    assert.equal(ctx.__getState().currentRebuildErrors, 1, '未成功移除的殘留參照應計入 rebuildErrors');
+    assert.equal(ctx.__getState().currentRebuildErrors, 0);
+    assert.equal(ctx.__getState().currentResidualWarnings, 1, '未閉合的 OCG BDC 應計入 residualWarnings');
+
+    // 測試 #XX 編碼鍵名可被正確刪除，且 /EMC 名稱不干擾 OCG 深度計數
+    ctx.__resetRebuildErrors();
+    const hexKeyRes = ctx.removeDeletedReferencesFromText(
+        'q /Key#20Name Do Q\n/OC /OC0 BDC /EMC Do (WM) Tj EMC (AFTER) Tj',
+        ['Key Name'],
+        [],
+        ['OC0'],
+        false
+    );
+    assert.ok(!hexKeyRes.text.includes('/Key#20Name Do'), '#20 編碼鍵名應被正確刪除');
+    assert.ok(!hexKeyRes.text.includes('(WM) Tj'), '/EMC 名稱不應干擾 OCG BDC 深度計數');
+    assert.ok(hexKeyRes.text.includes('(AFTER) Tj'), 'OCG 後續正文應保留');
+    assert.equal(ctx.__getState().currentResidualWarnings, 0);
 });
 
-test('config validation: clamps thresholds and falls back on malformed localStorage', () => {
+test('config validation: clamps thresholds, falls back on malformed localStorage, and gently migrates legacy defaults', () => {
     const ctx = createSandbox();
 
-    ctx.saveGlobalKeywords(['watermark', '  '], ['draft'], 5.0, -0.5, 0);
+    // 測試 v2.5.4 舊預設清單（含 wm, copy）溫和遷移
+    ctx.localStorage.setItem(
+        'WATERMARK_KEY_KEYWORDS',
+        JSON.stringify([
+            'watermark',
+            'confidential',
+            'draft',
+            'sample',
+            'internal',
+            'authorized',
+            'evaluation',
+            'wm',
+            'copy',
+            'trial',
+            'demo',
+        ])
+    );
+    ctx.loadGlobalKeywords();
     let st = ctx.__getState();
+    assert.ok(!st.WATERMARK_KEY_KEYWORDS.includes('wm') && !st.WATERMARK_KEY_KEYWORDS.includes('copy'));
+
+    // 使用者自訂清單（刻意保留 wm）不得被覆蓋
+    ctx.localStorage.setItem('WATERMARK_KEY_KEYWORDS', JSON.stringify(['watermark', 'wm']));
+    ctx.loadGlobalKeywords();
+    st = ctx.__getState();
+    assert.deepEqual(Array.from(st.WATERMARK_KEY_KEYWORDS), ['watermark', 'wm']);
+
+    ctx.saveGlobalKeywords(['watermark', '  '], ['draft'], 5.0, -0.5, 0);
+    st = ctx.__getState();
     assert.equal(st.TRANSPARENCY_THRESHOLD, 1);
     assert.equal(st.HEURISTIC_THRESHOLD, 0);
     assert.equal(st.LARGE_TEXT_SIZE_THRESHOLD, 1);

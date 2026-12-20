@@ -193,6 +193,15 @@ async function loadQpdfWasmModule() {
 }
 
 /**
+ * 重置 QPDF WASM 實例狀態（當 WASM 發生 abort 或執行期崩潰時呼叫，避免後續所有解密與 GC 重複失敗）
+ * @returns {void}
+ */
+function resetQpdfWasmModule() {
+    window._qpdfWasmModule = null;
+    window._qpdfWasmLoadingPromise = null;
+}
+
+/**
  * 使用 qpdf-wasm 引擎解密加密的 PDF 文件
  *
  * 支援所有標準的 PDF 加密演算法（AES-256、AES-128、RC4 等），並能正確修復損壞的 XRef 與 Object Stream。
@@ -218,8 +227,13 @@ async function decryptWithQpdfWasm(pdfBytes, password = '') {
             ? ['--decrypt', `--password=${password}`, inputPath, '--', outputPath]
             : ['--decrypt', inputPath, '--', outputPath];
 
-        // 呼叫 QPDF WASM 核心進入點
-        const exitCode = qpdf.callMain(args);
+        let exitCode;
+        try {
+            exitCode = qpdf.callMain(args);
+        } catch (wasmErr) {
+            resetQpdfWasmModule();
+            throw new Error(`QPDF 引擎執行異常並已重置: ${wasmErr.message || wasmErr}`);
+        }
 
         // QPDF 回傳 0 代表成功，3 代表有警告但成功解密（例如非標準字型結構，此為安全警告，亦屬成功）
         if (exitCode !== 0 && exitCode !== 3) {
@@ -246,12 +260,14 @@ async function decryptWithQpdfWasm(pdfBytes, password = '') {
 }
 
 /**
- * 使用 qpdf-wasm 重寫 PDF 輸出，物理回收已解除參照的孤兒物件並縮小檔案體積。
+ * 使用 qpdf-wasm 重寫 PDF 輸出，物理回收已解除參照的孤兒物件。
+ * 產出後會驗證位元組非空、可被 PDFDocument 載入且頁數與原本一致，不符即拋錯觸發回退。
  *
  * @param {Uint8Array} pdfBytes - pdf-lib 輸出的 PDF 位元組陣列
+ * @param {number|null} [expectedPageCount=null] - 預期的總頁數（供完整性驗證）
  * @returns {Promise<Uint8Array>} 經 qpdf 回收孤兒物件後的 PDF 位元組陣列
  */
-async function rewriteWithQpdfWasm(pdfBytes) {
+async function rewriteWithQpdfWasm(pdfBytes, expectedPageCount = null) {
     const qpdf = await loadQpdfWasmModule();
     const uniqueId = Math.random().toString(36).substring(2, 9);
     const inputPath = `/gc_input_${uniqueId}.pdf`;
@@ -260,12 +276,29 @@ async function rewriteWithQpdfWasm(pdfBytes) {
     qpdf.FS.writeFile(inputPath, pdfBytes);
 
     try {
-        const exitCode = qpdf.callMain([inputPath, outputPath]);
+        let exitCode;
+        try {
+            exitCode = qpdf.callMain([inputPath, outputPath]);
+        } catch (wasmErr) {
+            resetQpdfWasmModule();
+            throw new Error(`QPDF 引擎執行異常並已重置: ${wasmErr.message || wasmErr}`);
+        }
+
         if (exitCode !== 0 && exitCode !== 3) {
             throw new Error(`QPDF 重寫失敗（exit code: ${exitCode}）`);
         }
-        const rewrittenBytes = qpdf.FS.readFile(outputPath);
-        return new Uint8Array(rewrittenBytes);
+        const rewrittenBytes = new Uint8Array(qpdf.FS.readFile(outputPath));
+        if (rewrittenBytes.length === 0) {
+            throw new Error('QPDF 重寫輸出為空檔案');
+        }
+
+        // 驗證輸出可正常解析且頁數一致，避免靜默產出損毀檔案
+        const verifyDoc = await PDFDocument.load(rewrittenBytes, { updateMetadata: false });
+        if (expectedPageCount !== null && verifyDoc.getPageCount() !== expectedPageCount) {
+            throw new Error(`QPDF 重寫頁數不符（預期 ${expectedPageCount}，實際 ${verifyDoc.getPageCount()}）`);
+        }
+
+        return rewrittenBytes;
     } finally {
         try {
             qpdf.FS.unlink(inputPath);

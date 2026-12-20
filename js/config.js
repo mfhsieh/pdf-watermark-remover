@@ -18,6 +18,20 @@ const DEFAULT_KEY_KEYWORDS = [
     'trial',
     'demo',
 ];
+/** @type {string[]} 舊版 (<= v2.5.4) 預設資源鍵名清單，僅用於溫和遷移未曾自訂過的使用者設定 */
+const LEGACY_V254_KEY_KEYWORDS = [
+    'watermark',
+    'confidential',
+    'draft',
+    'sample',
+    'internal',
+    'authorized',
+    'evaluation',
+    'wm',
+    'copy',
+    'trial',
+    'demo',
+];
 /** @type {string[]} 預設的實際內容文字關鍵字 */
 const DEFAULT_CONTENT_KEYWORDS = [
     'watermark',
@@ -148,7 +162,16 @@ function loadGlobalKeywords() {
 
         const parsedKeys = savedKeys ? JSON.parse(savedKeys) : null;
         const parsedContents = savedContents ? JSON.parse(savedContents) : null;
-        WATERMARK_KEY_KEYWORDS = sanitizeKeywordArray(parsedKeys, DEFAULT_KEY_KEYWORDS);
+        let sanitizedKeys = sanitizeKeywordArray(parsedKeys, DEFAULT_KEY_KEYWORDS);
+        // 溫和遷移：僅當舊版 localStorage 清單與 v2.5.4 舊預設完全一致（未曾自訂）時，才自動升級移除 wm / copy
+        if (
+            sanitizedKeys.length === LEGACY_V254_KEY_KEYWORDS.length &&
+            sanitizedKeys.every((kw, idx) => kw === LEGACY_V254_KEY_KEYWORDS[idx])
+        ) {
+            sanitizedKeys = [...DEFAULT_KEY_KEYWORDS];
+            localStorage.setItem('WATERMARK_KEY_KEYWORDS', JSON.stringify(sanitizedKeys));
+        }
+        WATERMARK_KEY_KEYWORDS = sanitizedKeys;
         WATERMARK_CONTENT_KEYWORDS = sanitizeKeywordArray(parsedContents, DEFAULT_CONTENT_KEYWORDS);
         TRANSPARENCY_THRESHOLD =
             savedThreshold !== null

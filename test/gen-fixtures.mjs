@@ -14,6 +14,10 @@ const fixturesDir = path.resolve(__dirname, 'fixtures');
 fs.mkdirSync(fixturesDir, { recursive: true });
 
 async function saveFixture(name, pdfDoc) {
+    // 固定時間戳，避免重跑產生器造成無意義的二進位 diff
+    const fixedDate = new Date(0);
+    pdfDoc.setCreationDate(fixedDate);
+    pdfDoc.setModificationDate(fixedDate);
     const bytes = await pdfDoc.save();
     const outPath = path.join(fixturesDir, name);
     fs.writeFileSync(outPath, bytes);
@@ -90,7 +94,7 @@ async function genT01() {
     await saveFixture('T01-inherited-resources.pdf', doc);
 }
 
-// T02: 單串流正文含 copyright / internal / 內部
+// T02: 單串流正文含 internal / 內部（驗證單串流守衛不自動預選）
 async function genT02() {
     const doc = await PDFDocument.create();
     const font = await doc.embedFont(StandardFonts.Helvetica);
@@ -100,7 +104,7 @@ async function genT02() {
         'BT',
         '/F1 12 Tf',
         '50 700 Td',
-        '(Copyright 2026 Company - internal document and \xA4\xBA\xB3\xA1 note) Tj',
+        '(Company internal document and \xA4\xBA\xB3\xA1 note) Tj',
         'ET',
     ].join('\n');
     const contentRef = doc.context.register(doc.context.stream(content));
@@ -459,6 +463,29 @@ async function genT12() {
     await saveFixture('T12-ocg-order-as-annot.pdf', doc);
 }
 
+// T13: 兩個巢狀 Form 共用同一個間接 Resources 字典，皆繪製待刪 Image 浮水印
+async function genT13() {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const page = doc.addPage([600, 800]);
+
+    const wmImgRef = makeTinyImageStream(doc);
+    const sharedResRef = doc.context.register(
+        doc.context.obj({
+            Font: { F1: font.ref },
+            XObject: { WatermarkImg: wmImgRef },
+        })
+    );
+
+    const outerARef = makeFormStream(doc, 'q /WatermarkImg Do Q\nBT /F1 12 Tf 10 10 Td (OuterA) Tj ET', sharedResRef);
+    const outerBRef = makeFormStream(doc, 'q /WatermarkImg Do Q\nBT /F1 12 Tf 10 30 Td (OuterB) Tj ET', sharedResRef);
+
+    page.node.set(PDFName.of('Contents'), doc.context.register(doc.context.stream('q /OuterA Do Q\nq /OuterB Do Q\n')));
+    page.node.set(PDFName.of('Resources'), doc.context.obj({ XObject: { OuterA: outerARef, OuterB: outerBRef } }));
+
+    await saveFixture('T13-shared-nested-resources.pdf', doc);
+}
+
 async function main() {
     await genT01();
     await genT02();
@@ -473,6 +500,7 @@ async function main() {
     await genT10();
     await genT11();
     await genT12();
+    await genT13();
     console.log('\n🎉 All fixtures generated in test/fixtures/');
 }
 

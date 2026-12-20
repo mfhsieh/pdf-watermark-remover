@@ -154,7 +154,8 @@ async function countFeatures(pdfBytes) {
 // 取得使用者指定的參數，過濾掉 --clean 參數
 const rawArgs = process.argv.slice(2);
 const isClean = rawArgs.includes('--clean');
-const args = rawArgs.filter((arg) => arg !== '--clean');
+const skipFixturesFallback = rawArgs.includes('--no-fixtures-fallback');
+const args = rawArgs.filter((arg) => arg !== '--clean' && arg !== '--no-fixtures-fallback');
 
 // 如果只有傳入 --clean，沒有指定任何額外參數，則僅清空目錄並結束
 if (isClean && args.length === 0) {
@@ -168,6 +169,10 @@ if (isClean && args.length === 0) {
 
 // 若為 fresh clone（無私人 test/e2e-files/sample1.pdf）且未指定檔案，自動改跑公開合成測試 test/e2e-fixtures.mjs
 if (args.length === 0 && !fs.existsSync(path.resolve(testFilesDir, 'sample1.pdf'))) {
+    if (skipFixturesFallback) {
+        console.log('ℹ️ 未偵測到私人樣本 (test/e2e-files/)，依 --no-fixtures-fallback 跳過重複執行 Fixtures。');
+        process.exit(0);
+    }
     console.log('ℹ️ 未偵測到私人樣本 (test/e2e-files/)，自動改執行公開合成測試 Fixtures...');
     execFileSync(process.execPath, [path.resolve(__dirname, 'e2e-fixtures.mjs')], { stdio: 'inherit' });
     process.exit(0);

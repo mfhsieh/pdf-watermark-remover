@@ -51,7 +51,19 @@ function isPdfDelimiterOrSpace(ch) {
 }
 
 /**
+ * 判斷字元是否可作為 PDF operator 的合法前置邊界（排除 '/'，避免 /BI、/Q、/EMC 等名稱 token 被誤認成 operator）
+ * @param {string|undefined} ch - 前一個字元
+ * @returns {boolean}
+ */
+function isOperatorLeadingBoundary(ch) {
+    if (ch === undefined) return true;
+    if (ch === '/') return false;
+    return isPdfDelimiterOrSpace(ch);
+}
+
+/**
  * 檢查 text[biStart] 是否為獨立的 inline image 起始算符 BI，若是則找出對應 EI 的結束偏移。
+ * 找不到合法 EI 時回傳 -1（不盲目遮罩到串流結尾，避免誤判導致後續串流全數失明）。
  * @param {string} text - 內容串流文字
  * @param {number} biStart - 起始索引
  * @returns {number} 若為合法 inline image 區段，回傳結束索引（不含）；否則回傳 -1
@@ -62,7 +74,7 @@ function findInlineImageEnd(text, biStart) {
         text[biStart] !== 'B' ||
         biStart + 1 >= len ||
         text[biStart + 1] !== 'I' ||
-        !isPdfDelimiterOrSpace(text[biStart - 1]) ||
+        !isOperatorLeadingBoundary(text[biStart - 1]) ||
         !isPdfDelimiterOrSpace(text[biStart + 2])
     ) {
         return -1;
@@ -79,7 +91,7 @@ function findInlineImageEnd(text, biStart) {
             text[j] === 'I' &&
             j + 1 < len &&
             text[j + 1] === 'D' &&
-            isPdfDelimiterOrSpace(text[j - 1]) &&
+            isOperatorLeadingBoundary(text[j - 1]) &&
             isPdfDelimiterOrSpace(text[j + 2])
         ) {
             idEnd = j + 2;
@@ -110,7 +122,7 @@ function findInlineImageEnd(text, biStart) {
         }
         k++;
     }
-    return len;
+    return -1;
 }
 
 /**
@@ -247,6 +259,18 @@ function stripInlineImages(text) {
                 else if (text[i] === ')') depth--;
                 i++;
             }
+            continue;
+        }
+
+        // 跳過十六進位字串 <...>（排除字典 <<...>>）
+        if (ch === '<') {
+            if (i + 1 < len && text[i + 1] === '<') {
+                i += 2;
+                continue;
+            }
+            i++;
+            while (i < len && text[i] !== '>') i++;
+            if (i < len && text[i] === '>') i++;
             continue;
         }
 
@@ -387,41 +411,84 @@ function isSuspectDirectContent(entry) {
 }
 
 /**
+ * 建構可同時匹配字面 PDF 名稱與 #XX 十六進位編碼名稱的正則片段。
+ * 例如 "Key Name" 可同時匹配 "Key Name" 與 "Key#20Name"。
+ * @param {string} cleanKey - 不含前綴斜線的資源鍵名
+ * @returns {string} 正則表達式片段
+ */
+function buildPdfNameRegexFragment(cleanKey) {
+    let out = '';
+    for (let i = 0; i < cleanKey.length; i++) {
+        const ch = cleanKey[i];
+        const code = ch.charCodeAt(0);
+        if (code <= 0xff) {
+            const hex = code.toString(16).padStart(2, '0');
+            const hexPat = `#(?:${hex.toLowerCase()}|${hex.toUpperCase()})`;
+            out += `(?:${escapeRegex(ch)}|${hexPat})`;
+        } else {
+            out += escapeRegex(ch);
+        }
+    }
+    return out;
+}
+
+/**
  * 共用巨型文字區塊分析函式（掃描、清除、預覽三處共用同一判定邏輯）。
- * 先透過 maskContentStream 遮罩字面字串／hex／註解／inline image，再追蹤 q/Q/cm 與 BT/ET/Tm/Tf，
- * 精確計算每段文字繪製指令的實際顯示大小 (|Tf| × Trm 垂直縮放)。
+ * 先透過 maskContentStream 遮罩字面字串／hex／註解／inline image，再追蹤 q/Q/cm、Tr、Tf 與 BT/ET/Tm，
+ * 精確計算每段可見文字繪製指令的實際顯示大小 (|Tf| × Trm 垂直縮放)。
+ *
+ * 注意：
+ * - Tf 與 Tr 屬於 PDF text state，跨 BT...ET 保留（且隨 q/Q 堆疊保存與還原）。
+ * - Tr = 3 代表不可見文字（常見於掃描檔 OCR 隱藏文字層），自動排除避免誤刪。
+ * - 所有 operator 均排除前綴 '/'，避免 /Q、/BT 等名稱 token 干擾狀態機。
  *
  * @param {string} rawStr - 原始 PDF 內容串流文字
  * @param {number} [threshold=LARGE_TEXT_SIZE_THRESHOLD] - 巨型文字門檻值
+ * @param {string|null} [preMasked=null] - 可選的已遮罩字串（避免同一串流重複執行 maskContentStream）
  * @returns {{maxEffectiveSize: number, hits: Array<{start: number, end: number, effectiveSize: number}>}}
  */
-function analyzeTextBlocks(rawStr, threshold = LARGE_TEXT_SIZE_THRESHOLD) {
+function analyzeTextBlocks(rawStr, threshold = LARGE_TEXT_SIZE_THRESHOLD, preMasked = null) {
     const result = { maxEffectiveSize: 0, hits: [] };
     if (!rawStr) return result;
 
-    const masked = maskContentStream(rawStr);
+    const masked = preMasked !== null ? preMasked : maskContentStream(rawStr);
     let currentCm = [1, 0, 0, 1, 0, 0];
-    const cmStack = [];
+    let currentTf = 0;
+    let currentTr = 0;
+    let currentTm = [1, 0, 0, 1, 0, 0];
+    let inBT = false;
+    const gsStack = [];
 
     const numPat = '[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?';
-    const gsRegex = new RegExp(
-        `(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+cm\\b|\\bq\\b|\\bQ\\b|\\bBT\\b|\\bET\\b`,
+    const opRegex = new RegExp(
+        `(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+cm\\b` +
+            `|(?<!\\/)\\bq\\b` +
+            `|(?<!\\/)\\bQ\\b` +
+            `|(?<!\\/)\\bBT\\b` +
+            `|(?<!\\/)\\bET\\b` +
+            `|(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+Tm\\b` +
+            `|\\/([^\\s/<>\\[\\]()]+)\\s+(${numPat})\\s+Tf\\b` +
+            `|(\\d+)\\s+Tr\\b` +
+            `|\\([^)]*\\)\\s*(?:Tj\\b|')` +
+            `|<[^>]*>\\s*(?:Tj\\b|')` +
+            `|\\[[^\\]]*\\]\\s*TJ\\b` +
+            `|${numPat}\\s+${numPat}\\s+(?:\\([^)]*\\)|<[^>]*>)\\s*"`,
         'g'
     );
 
-    const blocks = [];
     let match;
-    let inBT = false;
-    let btStart = -1;
-    let activeCm = [...currentCm];
-
-    while ((match = gsRegex.exec(masked)) !== null) {
-        const token = match[0];
-        if (token === 'q') {
-            cmStack.push([...currentCm]);
-        } else if (token === 'Q') {
-            if (cmStack.length > 0) currentCm = cmStack.pop();
-        } else if (token.endsWith('cm')) {
+    while ((match = opRegex.exec(masked)) !== null) {
+        const m = match[0];
+        if (m === 'q') {
+            gsStack.push({ cm: [...currentCm], tf: currentTf, tr: currentTr });
+        } else if (m === 'Q') {
+            if (gsStack.length > 0) {
+                const prev = gsStack.pop();
+                currentCm = prev.cm;
+                currentTf = prev.tf;
+                currentTr = prev.tr;
+            }
+        } else if (m.endsWith('cm')) {
             const a1 = currentCm[0],
                 b1 = currentCm[1],
                 c1 = currentCm[2],
@@ -443,73 +510,49 @@ function analyzeTextBlocks(rawStr, threshold = LARGE_TEXT_SIZE_THRESHOLD) {
                 e2 * a1 + f2 * c1 + e1,
                 e2 * b1 + f2 * d1 + f1,
             ];
-        } else if (token === 'BT') {
+        } else if (m === 'BT') {
             inBT = true;
-            btStart = match.index;
-            activeCm = [...currentCm];
-        } else if (token === 'ET') {
+            currentTm = [1, 0, 0, 1, 0, 0];
+        } else if (m === 'ET') {
+            inBT = false;
+        } else if (m.endsWith('Tm')) {
             if (inBT) {
-                blocks.push({ start: btStart, end: match.index + 2, cm: activeCm });
-                inBT = false;
-            }
-        }
-    }
-
-    // 由於 masked 已經將字串與 hex 內部遮罩成空白，(...) / <...> / [...] 均不會被內部特殊字元誤截
-    const blockOpRegex = new RegExp(
-        `(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+Tm\\b` +
-            `|\\/([^\\s/<>\\[\\]()]+)\\s+(${numPat})\\s+Tf\\b` +
-            `|\\([^)]*\\)\\s*(?:Tj\\b|')` +
-            `|<[^>]*>\\s*(?:Tj\\b|')` +
-            `|\\[[^\\]]*\\]\\s*TJ\\b` +
-            `|${numPat}\\s+${numPat}\\s+(?:\\([^)]*\\)|<[^>]*>)\\s*"`,
-        'g'
-    );
-
-    for (const block of blocks) {
-        const maskedBlock = masked.substring(block.start, block.end);
-        let currentTm = [1, 0, 0, 1, 0, 0];
-        let currentTf = 0;
-
-        blockOpRegex.lastIndex = 0;
-        let opMatch;
-        while ((opMatch = blockOpRegex.exec(maskedBlock)) !== null) {
-            const m = opMatch[0];
-            if (m.endsWith('Tm')) {
                 currentTm = [
-                    parseFloat(opMatch[1]),
-                    parseFloat(opMatch[2]),
-                    parseFloat(opMatch[3]),
-                    parseFloat(opMatch[4]),
-                    parseFloat(opMatch[5]),
-                    parseFloat(opMatch[6]),
+                    parseFloat(match[7]),
+                    parseFloat(match[8]),
+                    parseFloat(match[9]),
+                    parseFloat(match[10]),
+                    parseFloat(match[11]),
+                    parseFloat(match[12]),
                 ];
-            } else if (m.endsWith('Tf')) {
-                currentTf = parseFloat(opMatch[8]);
-            } else {
-                // 計算 Trm = Tm * cm 的垂直縮放比例
-                const a1 = block.cm[0],
-                    b1 = block.cm[1],
-                    c1 = block.cm[2],
-                    d1 = block.cm[3];
-                const c2 = currentTm[2],
-                    d2 = currentTm[3];
+            }
+        } else if (m.endsWith('Tf')) {
+            currentTf = parseFloat(match[14]);
+        } else if (m.endsWith('Tr')) {
+            currentTr = parseInt(match[15], 10);
+        } else if (inBT && currentTr !== 3) {
+            // 計算 Trm = Tm * cm 的垂直縮放比例（跳過 Tr = 3 不可見 OCR 文字層）
+            const a1 = currentCm[0],
+                b1 = currentCm[1],
+                c1 = currentCm[2],
+                d1 = currentCm[3];
+            const c2 = currentTm[2],
+                d2 = currentTm[3];
 
-                const trmC = c2 * a1 + d2 * c1;
-                const trmD = c2 * b1 + d2 * d1;
-                const verticalScale = Math.hypot(trmC, trmD);
-                const effectiveSize = Math.abs(currentTf) * verticalScale;
+            const trmC = c2 * a1 + d2 * c1;
+            const trmD = c2 * b1 + d2 * d1;
+            const verticalScale = Math.hypot(trmC, trmD);
+            const effectiveSize = Math.abs(currentTf) * verticalScale;
 
-                if (effectiveSize > result.maxEffectiveSize) {
-                    result.maxEffectiveSize = effectiveSize;
-                }
-                if (effectiveSize >= threshold) {
-                    result.hits.push({
-                        start: block.start + opMatch.index,
-                        end: block.start + opMatch.index + m.length,
-                        effectiveSize,
-                    });
-                }
+            if (effectiveSize > result.maxEffectiveSize) {
+                result.maxEffectiveSize = effectiveSize;
+            }
+            if (effectiveSize >= threshold) {
+                result.hits.push({
+                    start: match.index,
+                    end: match.index + m.length,
+                    effectiveSize,
+                });
             }
         }
     }

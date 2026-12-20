@@ -9,6 +9,7 @@
 // ==========================================
 
 let currentRebuildErrors = 0;
+let currentResidualWarnings = 0;
 
 /**
  * 安全地從 PDFDict 資源字典中移除指定鍵值
@@ -68,8 +69,9 @@ function mergeDeleteRanges(ranges) {
  */
 function findOcgMarkedContentRanges(maskedText, cleanKey) {
     const ranges = [];
-    const startRegex = new RegExp('/OC\\s+/' + escapeRegex(cleanKey) + '\\s+BDC\\b', 'g');
-    const tokenRegex = /\b(BDC|BMC|EMC)\b/g;
+    const namePat = buildPdfNameRegexFragment(cleanKey);
+    const startRegex = new RegExp('/OC\\s+/' + namePat + '\\s+BDC\\b', 'g');
+    const tokenRegex = /(?<!\/)\b(BDC|BMC|EMC)\b/g;
 
     let match;
     while ((match = startRegex.exec(maskedText)) !== null) {
@@ -102,13 +104,15 @@ function findOcgMarkedContentRanges(maskedText, cleanKey) {
 /**
  * 共用的字串置換輔助函式，用於從 Content Stream 中移除對已刪除資源的參照 (如 Do, gs, OCG)
  * 先透過 maskContentStream 遮罩字面字串、hex、註解與 inline image，再計算刪除區間套回原文，
- * 改寫完成後執行殘留參照事後檢查。
+ * 支援 PDF #XX 編碼鍵名；改寫完成後執行殘留參照事後檢查（計入 currentResidualWarnings）。
  *
  * @param {string} text - 原始內容串流文字
  * @param {string[]} deletedXObjKeys - 被刪除的 XObject 鍵名清單
  * @param {string[]} deletedExtGStateKeys - 被刪除的 ExtGState 鍵名清單
  * @param {string[]} deletedOcgKeys - 被刪除的 OCG 鍵名清單
  * @param {boolean} [removeLargeTextBlocks=false] - 是否清除巨型文字區塊
+ * @param {string[]} [deletedShadingKeys=[]] - 被刪除的 Shading 鍵名清單
+ * @param {string[]} [deletedPatternKeys=[]] - 被刪除的 Pattern 鍵名清單
  * @returns {{text: string, modified: boolean, removedTextBlockCount: number}} 置換結果
  */
 function removeDeletedReferencesFromText(
@@ -134,48 +138,40 @@ function removeDeletedReferencesFromText(
 
     for (const key of deletedXObjKeys || []) {
         const cleanKey = key.startsWith('/') ? key.substring(1) : key;
-        if (masked.includes('/' + cleanKey)) {
-            collectRegexRanges(new RegExp('/' + escapeRegex(cleanKey) + '\\s+Do\\b', 'g'));
-        }
+        collectRegexRanges(new RegExp('/' + buildPdfNameRegexFragment(cleanKey) + '\\s+Do\\b', 'g'));
     }
 
     for (const key of deletedExtGStateKeys || []) {
         const cleanKey = key.startsWith('/') ? key.substring(1) : key;
-        if (masked.includes('/' + cleanKey)) {
-            collectRegexRanges(new RegExp('/' + escapeRegex(cleanKey) + '\\s+gs\\b', 'g'));
-        }
+        collectRegexRanges(new RegExp('/' + buildPdfNameRegexFragment(cleanKey) + '\\s+gs\\b', 'g'));
     }
 
     for (const key of deletedOcgKeys || []) {
         const cleanKey = key.startsWith('/') ? key.substring(1) : key;
-        if (masked.includes('/' + cleanKey)) {
-            const ocgRanges = findOcgMarkedContentRanges(masked, cleanKey);
-            rangesToDelete.push(...ocgRanges);
-        }
+        const ocgRanges = findOcgMarkedContentRanges(masked, cleanKey);
+        rangesToDelete.push(...ocgRanges);
     }
 
     for (const key of deletedShadingKeys || []) {
         const cleanKey = key.startsWith('/') ? key.substring(1) : key;
-        if (masked.includes('/' + cleanKey)) {
-            collectRegexRanges(new RegExp('/' + escapeRegex(cleanKey) + '\\s+sh\\b', 'g'));
-        }
+        collectRegexRanges(new RegExp('/' + buildPdfNameRegexFragment(cleanKey) + '\\s+sh\\b', 'g'));
     }
 
     for (const key of deletedPatternKeys || []) {
         const cleanKey = key.startsWith('/') ? key.substring(1) : key;
-        if (masked.includes('/' + cleanKey)) {
-            // 同時涵蓋 Colored Pattern (/P0 scn) 與 Uncolored Pattern (c1 [c2 c3 c4] /P0 scn)，避免留下懸空操作數
-            collectRegexRanges(
-                new RegExp(
-                    '(?:(?:[-+]?(?:\\d+\\.?\\d*|\\.\\d+)\\s+){1,4})?/' + escapeRegex(cleanKey) + '\\s+(?:scn|SCN)\\b',
-                    'g'
-                )
-            );
-        }
+        // 同時涵蓋 Colored Pattern (/P0 scn) 與 Uncolored Pattern (c1 [c2 c3 c4] /P0 scn)，避免留下懸空操作數
+        collectRegexRanges(
+            new RegExp(
+                '(?:(?:[-+]?(?:\\d+\\.?\\d*|\\.\\d+)\\s+){1,4})?/' +
+                    buildPdfNameRegexFragment(cleanKey) +
+                    '\\s+(?:scn|SCN)\\b',
+                'g'
+            )
+        );
     }
 
     if (removeLargeTextBlocks) {
-        const analysis = analyzeTextBlocks(text);
+        const analysis = analyzeTextBlocks(text, LARGE_TEXT_SIZE_THRESHOLD, masked);
         removedTextBlockCount = analysis.hits.length;
         for (const hit of analysis.hits) {
             rangesToDelete.push({ start: hit.start, end: hit.end });
@@ -194,7 +190,7 @@ function removeDeletedReferencesFromText(
         modified = newText !== text;
     }
 
-    // 事後檢查：確認遮罩後的改寫結果不殘留已刪資源的懸空參照
+    // 事後檢查：確認遮罩後的改寫結果不殘留已刪資源的懸空參照（含未閉合 OCG BDC 與字典形式 /OC <<...>> BDC）
     if (
         (deletedXObjKeys && deletedXObjKeys.length > 0) ||
         (deletedExtGStateKeys && deletedExtGStateKeys.length > 0) ||
@@ -206,17 +202,21 @@ function removeDeletedReferencesFromText(
         const checkResidual = (keys, buildRegex) => {
             for (const key of keys || []) {
                 const cleanKey = key.startsWith('/') ? key.substring(1) : key;
-                if (postMasked.includes('/' + cleanKey) && buildRegex(cleanKey).test(postMasked)) {
+                if (buildRegex(buildPdfNameRegexFragment(cleanKey)).test(postMasked)) {
                     console.warn(`事後檢查發現殘留參照: /${cleanKey}`);
-                    currentRebuildErrors++;
+                    currentResidualWarnings++;
                 }
             }
         };
-        checkResidual(deletedXObjKeys, (k) => new RegExp('/' + escapeRegex(k) + '\\s+Do\\b'));
-        checkResidual(deletedExtGStateKeys, (k) => new RegExp('/' + escapeRegex(k) + '\\s+gs\\b'));
-        checkResidual(deletedOcgKeys, (k) => new RegExp('/OC\\s+/' + escapeRegex(k) + '\\s+BDC\\b'));
-        checkResidual(deletedShadingKeys, (k) => new RegExp('/' + escapeRegex(k) + '\\s+sh\\b'));
-        checkResidual(deletedPatternKeys, (k) => new RegExp('/' + escapeRegex(k) + '\\s+(?:scn|SCN)\\b'));
+        checkResidual(deletedXObjKeys, (p) => new RegExp('/' + p + '\\s+Do\\b'));
+        checkResidual(deletedExtGStateKeys, (p) => new RegExp('/' + p + '\\s+gs\\b'));
+        checkResidual(deletedOcgKeys, (p) => new RegExp('/OC\\s+/' + p + '\\s+BDC\\b'));
+        checkResidual(deletedShadingKeys, (p) => new RegExp('/' + p + '\\s+sh\\b'));
+        checkResidual(deletedPatternKeys, (p) => new RegExp('/' + p + '\\s+(?:scn|SCN)\\b'));
+        if (deletedOcgKeys && deletedOcgKeys.length > 0 && /\/OC\s*<<[\s\S]*?>>\s*BDC\b/.test(postMasked)) {
+            console.warn('事後檢查發現未處理的字典形式 /OC <<...>> BDC');
+            currentResidualWarnings++;
+        }
     }
 
     return { text: newText, modified, removedTextBlockCount };
@@ -224,14 +224,16 @@ function removeDeletedReferencesFromText(
 
 /**
  * 共用串流重構邏輯：解碼二進位串流，抹除已刪除資源的參照指令，並重構為新的 PDFRawStream。
- * 若內容有被修改，則回傳重構後的新串流，否則回傳 null。
+ * 若內容有被修改，則回傳重構後的新串流與移除的巨型文字段數，否則回傳 null。
  * @param {PDFDocument} pdfDoc - PDF 文件物件
  * @param {PDFRawStream} stream - 原始二進位串流
  * @param {string[]} deletedXObjKeys - 被刪除的 XObject 鍵名清單
  * @param {string[]} deletedExtGStateKeys - 被刪除的 ExtGState 鍵名清單
  * @param {string[]} deletedOcgKeys - 被刪除的 OCG 鍵名清單
  * @param {boolean} [removeLargeTextBlocks=false] - 是否清除巨型文字區塊
- * @returns {PDFRawStream|null} 重構後的新串流物件
+ * @param {string[]} [deletedShadingKeys=[]] - 被刪除的 Shading 鍵名清單
+ * @param {string[]} [deletedPatternKeys=[]] - 被刪除的 Pattern 鍵名清單
+ * @returns {{stream: PDFRawStream, removedTextBlockCount: number}|null} 重構結果
  */
 function rebuildStreamWithoutReferences(
     pdfDoc,
@@ -310,9 +312,10 @@ function cleanContentStreams(
 ) {
     const contentsKey = PDFName.of('Contents');
     const contentsRef = page.node.get(contentsKey);
-    if (!contentsRef) return 0;
+    if (!contentsRef) return { removedTextBlockCount: 0, streamsModified: 0 };
 
     let totalRemovedTextBlocks = 0;
+    let streamsModified = 0;
 
     /**
      * 內部輔助函式：處理單一內容串流，進行參照指令抹除與重新打包
@@ -336,6 +339,7 @@ function cleanContentStreams(
             );
             if (rebuilt && rebuilt.stream) {
                 totalRemovedTextBlocks += rebuilt.removedTextBlockCount || 0;
+                streamsModified += 1;
                 const newRef = pdfDoc.context.register(rebuilt.stream);
                 if (contentsArray) {
                     contentsArray.set(idxOrKey, newRef);
@@ -354,7 +358,7 @@ function cleanContentStreams(
     } else {
         processStream(contentsRef, null, null);
     }
-    return totalRemovedTextBlocks;
+    return { removedTextBlockCount: totalRemovedTextBlocks, streamsModified };
 }
 
 /**
@@ -371,17 +375,30 @@ function cleanContentStreams(
  */
 async function processPdf(pdfDoc, options, customDestroySets = null) {
     let modifiedObjects = 0;
+    let streamsModified = 0;
     currentRebuildErrors = 0;
+    currentResidualWarnings = 0;
 
-    const destroySets = {
-        formXObjects: customDestroySets?.formXObjects || new Set(formXObjectsToDestroy),
-        images: customDestroySets?.images || new Set(imagesToDestroy),
-        extGStates: customDestroySets?.extGStates || new Set(extGStatesToDestroy),
-        ocgs: customDestroySets?.ocgs || new Set(ocgsToDestroy),
-        annots: customDestroySets?.annots || new Set(annotsToDestroy),
-        directContents: customDestroySets?.directContents || new Set(directContentsToDestroy),
-        textBlocks: customDestroySets?.textBlocks || new Set(textBlocksToDestroy),
-    };
+    // 若傳入 customDestroySets（如預覽模式），未指定的集合一律預設為空集合，避免意外回退全域清單
+    const destroySets = customDestroySets
+        ? {
+              formXObjects: customDestroySets.formXObjects || new Set(),
+              images: customDestroySets.images || new Set(),
+              extGStates: customDestroySets.extGStates || new Set(),
+              ocgs: customDestroySets.ocgs || new Set(),
+              annots: customDestroySets.annots || new Set(),
+              directContents: customDestroySets.directContents || new Set(),
+              textBlocks: customDestroySets.textBlocks || new Set(),
+          }
+        : {
+              formXObjects: new Set(formXObjectsToDestroy),
+              images: new Set(imagesToDestroy),
+              extGStates: new Set(extGStatesToDestroy),
+              ocgs: new Set(ocgsToDestroy),
+              annots: new Set(annotsToDestroy),
+              directContents: new Set(directContentsToDestroy),
+              textBlocks: new Set(textBlocksToDestroy),
+          };
 
     // 全域 visited：因現行刪除集合（含 ExtGState ref/inline owner key）皆為全域唯一鍵，
     // 同一 Form XObject 在單次 processPdf 中只需遞迴清理一次，即可避免環狀參照與 DAG 重複計數。
@@ -466,7 +483,7 @@ async function processPdf(pdfDoc, options, customDestroySets = null) {
             allDeletedPatternKeys.length > 0 ||
             shouldCleanTextBlocks
         ) {
-            const removedTbCount = cleanContentStreams(
+            const cleanRes = cleanContentStreams(
                 pdfDoc,
                 page,
                 allDeletedXObjectKeys,
@@ -476,11 +493,17 @@ async function processPdf(pdfDoc, options, customDestroySets = null) {
                 allDeletedShadingKeys,
                 allDeletedPatternKeys
             );
-            modifiedObjects += removedTbCount;
+            modifiedObjects += cleanRes.removedTextBlockCount;
+            streamsModified += cleanRes.streamsModified;
         }
     }
 
-    return { modifiedObjects, rebuildErrors: currentRebuildErrors };
+    return {
+        modifiedObjects,
+        streamsModified,
+        rebuildErrors: currentRebuildErrors,
+        residualWarnings: currentResidualWarnings,
+    };
 }
 
 /**
@@ -553,8 +576,17 @@ function cleanResourcesRecursively(
                         visitedForms.add(xObjRefStr);
                         const nestedResNode = xObj.dict.get(PDFName.of('Resources'));
                         if (nestedResNode) {
-                            const nestedRes = pdfDoc.context.lookup(nestedResNode);
-                            if (nestedRes instanceof PDFDict) {
+                            const rawNestedRes = pdfDoc.context.lookup(nestedResNode);
+                            if (rawNestedRes instanceof PDFDict) {
+                                // 先 clone 並寫回該 Form，避免兩個 Form 共用同一 Resources 字典時，
+                                // 第一個原地刪完導致第二個看不到 deletedKeys 而跳過串流清理
+                                const nestedRes = rawNestedRes.clone
+                                    ? rawNestedRes.clone(pdfDoc.context)
+                                    : rawNestedRes;
+                                if (nestedRes !== rawNestedRes) {
+                                    xObj.dict.set(PDFName.of('Resources'), nestedRes);
+                                }
+
                                 // 準備獨立的刪除清單，給這個 Form 的串流使用
                                 const nestedDeletedXObj = [];
                                 const nestedDeletedExtGState = [];
@@ -729,11 +761,7 @@ function removeAnnotations(page, annotsSet) {
     const annotsKey = PDFName.of('Annots');
     const annots = page.node.lookup(annotsKey);
     if (!(annots instanceof PDFArray)) {
-        if (page.node.has(annotsKey) && annotsSet.size > 0) {
-            // 若存在但不是 Array，僅在使用者有勾選待刪項目時才移除
-            page.node.delete(annotsKey);
-            return 1;
-        }
+        // 掃描端僅列舉 PDFArray 內的註解；非陣列 Annots 不應因勾選其他頁註解而被整包誤刪
         return 0;
     }
 
@@ -749,9 +777,9 @@ function removeAnnotations(page, annotsSet) {
 
 /**
  * 策略四：檢查並清空可疑內容串流 (頁面直接內容)
- * 某些 PDF 會直接在 Contents 內容串流中以明文字串寫出浮水印文字（例如：/Tj "CONFIDENTIAL"）。
- * 由於 PDF 串流通常已被壓縮（FlateDecode），此處透過 getDecodedStreamContents() 在記憶體中解壓縮，
- * 轉為 UTF-8 明文字串比對特徵關鍵字。若命中，則清空該內容串流。
+ * 某些 PDF 會直接在 Contents 內容串流中寫出浮水印文字（例如：(CONFIDENTIAL) Tj）。
+ * 由於 PDF 串流通常已被壓縮（FlateDecode），掃描階段已透過 getDecodedStreamContents()
+ * 解碼為 Latin1 二進位字串並完成關鍵字比對，此處依待刪除清單安全移除目標串流。
  *
  * @param {PDFDocument} pdfDoc - 文件物件
  * @param {PDFPage} page - 頁面物件
@@ -802,11 +830,15 @@ function removeExtGState(pdfDoc, resources, ownerId, extGStatesSet) {
 }
 
 /**
- * 判斷指定的 /OC 參照是否指向待刪除的 OCG（直接參照或透過 OCMD 間接參照）
+ * 判斷指定的 /OC 參照是否應整體移除（支援直接 OCG 與 OCMD）。
+ * 針對 OCMD（預設或明確政策為 AnyOn）：若 OCGs 陣列同時包含待刪與保留的 OCG，
+ * 僅從 OCMD 的 OCGs 陣列剃除待刪 OCG 並回傳 false（保留物件／正文）；
+ * 僅當所有 OCG 皆被移除（或 AllOn 政策下有任一必備 OCG 被刪）時才回傳 true。
+ *
  * @param {PDFDocument} pdfDoc - PDF 文件物件
  * @param {*} ocRef - /OC 欄位值（PDFRef 或 PDFDict）
  * @param {Set<string>} ocgsSet - 待刪除的 OCG 參照字串 Set
- * @returns {boolean}
+ * @returns {boolean} 是否應移除綁定此 /OC 的物件
  */
 function referencesDeletedOCG(pdfDoc, ocRef, ocgsSet) {
     if (!ocRef || ocgsSet.size === 0) return false;
@@ -814,12 +846,26 @@ function referencesDeletedOCG(pdfDoc, ocRef, ocgsSet) {
 
     const ocObj = pdfDoc.context.lookup(ocRef);
     if (ocObj instanceof PDFDict && ocObj.has(PDFName.of('OCGs'))) {
+        const policyObj = pdfDoc.context.lookup(ocObj.get(PDFName.of('P')));
+        const policy = policyObj instanceof PDFName ? policyObj.toString() : '/AnyOn';
         const ocgsInMD = pdfDoc.context.lookup(ocObj.get(PDFName.of('OCGs')));
+
         if (ocgsInMD instanceof PDFArray) {
-            for (let i = 0; i < ocgsInMD.size(); i++) {
+            let matchedCount = 0;
+            let totalCount = ocgsInMD.size();
+            for (let i = 0; i < totalCount; i++) {
                 const item = ocgsInMD.get(i);
-                if (item && ocgsSet.has(item.toString())) return true;
+                if (item && ocgsSet.has(item.toString())) matchedCount++;
             }
+            if (matchedCount === 0) return false;
+
+            // AllOn 政策下，任一必備 OCG 被刪除即無法顯示，整體移除；
+            // AnyOn（預設）或 AllOff／AnyOff 下，若仍有其他保留的 OCG，僅從 OCMD 剃除待刪 ref 並保留物件
+            if (policy === '/AllOn' || matchedCount === totalCount) {
+                return true;
+            }
+            removeArrayItems(ocgsInMD, (item) => item && ocgsSet.has(item.toString()));
+            return false;
         } else {
             const rawOcgs = ocObj.get(PDFName.of('OCGs'));
             if (rawOcgs && ocgsSet.has(rawOcgs.toString())) return true;

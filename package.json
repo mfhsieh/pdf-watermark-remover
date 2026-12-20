@@ -1,19 +1,20 @@
 {
   "name": "pdf-watermark-remover",
-  "version": "2.5.5",
+  "version": "2.5.6",
   "description": "PDF 浮水印清除工具，純前端執行，無伺服器上傳，保護您的隱私。",
   "directories": {
     "doc": "doc",
     "test": "test"
   },
   "scripts": {
+    "gen-fixtures": "node test/gen-fixtures.mjs",
     "test:unit": "node --test test/unit.test.mjs",
     "test:fixtures": "node test/e2e-fixtures.mjs",
     "e2e": "node test/e2e.mjs",
     "e2e-preview": "node test/e2e-preview.mjs",
     "snap": "node test/snap.mjs",
     "build": "bash bin/build-zip.sh",
-    "release-build": "npm run format && npm run lint && npm run test:unit && npm run test:fixtures && npm run e2e && npm run docs && npm run build",
+    "release-build": "npm run format && npm run lint && npm run test:unit && npm run test:fixtures && npm run e2e -- --no-fixtures-fallback && npm run docs && npm run build",
     "lint": "eslint js/ test/ doc/ && bash bin/lint-all.sh",
     "format": "prettier --write \"js/**/*.js\" \"test/**/*.mjs\" \"doc/**/*.mjs\" \"css/**/*.css\" \"*.html\"",
     "docs": "node doc/doc-gen.mjs",

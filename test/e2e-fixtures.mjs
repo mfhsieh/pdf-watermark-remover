@@ -4,6 +4,8 @@
  */
 import puppeteer from 'puppeteer';
 import path from 'path';
+import fs from 'fs';
+import os from 'os';
 import assert from 'assert/strict';
 import { fileURLToPath } from 'url';
 import { PDFDocument, PDFName, PDFArray, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
@@ -116,7 +118,7 @@ async function runCleanAndDownload(page) {
 }
 
 async function main() {
-    console.log('🚀 開始執行合成測試 Fixtures (T01–T12) 端到端驗證（file:// 離線模式）...\n');
+    console.log('🚀 開始執行合成測試 Fixtures (T01–T14) 端到端驗證（file:// 離線模式）...\n');
     const browser = await puppeteer.launch({
         headless: true,
         args: ['--no-sandbox', '--disable-setuid-sandbox'],
@@ -124,6 +126,17 @@ async function main() {
 
     try {
         const page = await browser.newPage();
+        const externalRequests = [];
+        await page.setRequestInterception(true);
+        page.on('request', (req) => {
+            const url = req.url();
+            if (url.startsWith('http://') || url.startsWith('https://')) {
+                externalRequests.push(url);
+                req.abort();
+            } else {
+                req.continue();
+            }
+        });
         page.on('pageerror', (err) => {
             throw new Error(`Browser pageerror: ${err.message}`);
         });
@@ -251,7 +264,11 @@ async function main() {
             const { bytes } = await runCleanAndDownload(page);
             const doc = await PDFDocument.load(bytes);
             const p = doc.getPage(0);
-            const xObjs = doc.context.lookup(p.node.lookup(PDFName.of('Resources')).get(PDFName.of('XObject')));
+            const pageRes = p.node.lookup(PDFName.of('Resources'));
+            const pageGs = doc.context.lookup(pageRes.get(PDFName.of('ExtGState')));
+            assert.ok(!pageGs || !pageGs.has(PDFName.of('GS0')), 'T09 頁面層間接 ca=0.3 的 /GS0 應已移除');
+            assert.ok(!pageGs || !pageGs.has(PDFName.of('GSInline')), 'T09 頁面層 inline ca=0.2 的 /GSInline 應已移除');
+            const xObjs = doc.context.lookup(pageRes.get(PDFName.of('XObject')));
             const nestedForm = doc.context.lookup(xObjs.get(PDFName.of('NestedForm')));
             const nestedGs = doc.context.lookup(
                 doc.context.lookup(nestedForm.dict.get(PDFName.of('Resources'))).get(PDFName.of('ExtGState'))
@@ -266,6 +283,19 @@ async function main() {
             assert.equal(scan.formsToDestroy.length, 1, 'T10 環狀不當機且只選中 SharedWm');
             const { bytes, statusText } = await runCleanAndDownload(page);
             assert.ok(bytes.length > 0 && statusText.includes('已完成'), 'T10 清除應順利完成');
+            const doc = await PDFDocument.load(bytes);
+            const pageXObjs = doc.context.lookup(
+                doc.getPage(0).node.lookup(PDFName.of('Resources')).get(PDFName.of('XObject'))
+            );
+            for (const pName of ['Parent1', 'Parent2']) {
+                const parentForm = doc.context.lookup(pageXObjs.get(PDFName.of(pName)));
+                const parentRes = doc.context.lookup(parentForm.dict.get(PDFName.of('Resources')));
+                const innerXObjs = doc.context.lookup(parentRes.get(PDFName.of('XObject')));
+                assert.ok(
+                    !innerXObjs || !innerXObjs.has(PDFName.of('SharedWm')),
+                    `T10 ${pName} 內的 SharedWm 應已移除`
+                );
+            }
             console.log('✅ T10-cyclic-and-dag-forms.pdf 通過');
         }
 
@@ -324,7 +354,95 @@ async function main() {
             console.log('✅ T12-ocg-order-as-annot.pdf 通過');
         }
 
-        console.log('\n🎉 全部 13 個合成測試 Fixtures (T01–T12) 驗證通過！');
+        // T13: 兩個巢狀 Form 共用同一間接 Resources 字典，兩者串流皆應清除 /WatermarkImg Do
+        {
+            const scan = await uploadAndScan(page, 'T13-shared-nested-resources.pdf');
+            assert.equal(scan.imagesToDestroy.length, 1, 'T13 應偵測並預選 WatermarkImg');
+            const { bytes } = await runCleanAndDownload(page);
+            const doc = await PDFDocument.load(bytes);
+            const pageXObjs = doc.context.lookup(
+                doc.getPage(0).node.lookup(PDFName.of('Resources')).get(PDFName.of('XObject'))
+            );
+            for (const fName of ['OuterA', 'OuterB']) {
+                const fStream = doc.context.lookup(pageXObjs.get(PDFName.of(fName)));
+                const decoded = decodePDFRawStream(fStream);
+                decoded.reset();
+                const fText = Buffer.from(decoded.getBytes()).toString('latin1');
+                assert.ok(!fText.includes('/WatermarkImg Do'), `T13 ${fName} 串流不應殘留 /WatermarkImg Do`);
+                assert.ok(fText.includes(`(${fName}) Tj`), `T13 ${fName} 正文應保留`);
+            }
+            console.log('✅ T13-shared-nested-resources.pdf 通過');
+        }
+
+        // T14: 完全離線加密 PDF 解密＋清除流程驗證（動態加密 T11 後以密碼 test1234 離線解密）
+        {
+            const plainBytes = fs.readFileSync(path.join(fixturesDir, 'T11-orphan-cleanup.pdf'));
+            const encB64 = await page.evaluate(async (b64In) => {
+                const bin = atob(b64In);
+                const arr = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+                const qpdf = await loadQpdfWasmModule();
+                qpdf.FS.writeFile('/t14_plain.pdf', arr);
+                const rc = qpdf.callMain([
+                    '--encrypt',
+                    'test1234',
+                    'test1234',
+                    '256',
+                    '--',
+                    '/t14_plain.pdf',
+                    '/t14_enc.pdf',
+                ]);
+                const out = qpdf.FS.readFile('/t14_enc.pdf');
+                qpdf.FS.unlink('/t14_plain.pdf');
+                qpdf.FS.unlink('/t14_enc.pdf');
+                if (rc !== 0 && rc !== 3) throw new Error('Failed to encrypt T14 fixture: rc=' + rc);
+                let s = '';
+                for (let i = 0; i < out.length; i++) s += String.fromCharCode(out[i]);
+                return btoa(s);
+            }, plainBytes.toString('base64'));
+
+            const encTmpPath = path.join(os.tmpdir(), `T14-encrypted-${Date.now()}.pdf`);
+            fs.writeFileSync(encTmpPath, Buffer.from(encB64, 'base64'));
+            try {
+                const fileInput = await page.$('#fileInput');
+                await fileInput.uploadFile(encTmpPath);
+                await page.waitForSelector('#passwordModal.active', { timeout: 10000 });
+                await page.type('#pdfPasswordInput', 'test1234');
+                await page.click('#modalSubmitButton');
+                await page.waitForFunction(
+                    () => {
+                        const btn = document.getElementById('processButton');
+                        const status = document.getElementById('status');
+                        return (
+                            btn &&
+                            !btn.classList.contains('hidden') &&
+                            status &&
+                            status.textContent.includes('密碼驗證成功') &&
+                            status.textContent.includes('掃描完成')
+                        );
+                    },
+                    { timeout: 15000 }
+                );
+                const { bytes } = await runCleanAndDownload(page);
+                const doc = await PDFDocument.load(bytes);
+                const text = getAllDecodedStreamsText(doc);
+                assert.ok(text.includes('Keep this body'), 'T14 離線解密並清除後正文應保留');
+                assert.ok(!text.includes('/WatermarkForm Do'), 'T14 離線解密後浮水印應已清除');
+                console.log('✅ T14 離線加密 PDF 解密與清除通過');
+            } finally {
+                if (fs.existsSync(encTmpPath)) fs.unlinkSync(encTmpPath);
+            }
+        }
+
+        // 斷言全程零外部網路請求（真正 100% 離線）
+        assert.deepEqual(
+            externalRequests,
+            [],
+            `離線模式不應發出任何外部網路請求，實際發出: ${externalRequests.join(', ')}`
+        );
+        console.log('✅ 離線零外部請求斷言通過');
+
+        console.log('\n🎉 全部 15 項合成測試 Fixtures (T01–T14 + 離線斷言) 驗證通過！');
     } finally {
         await browser.close();
     }

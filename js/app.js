@@ -142,10 +142,12 @@ processButton.addEventListener('click', async () => {
         const result = await processPdf(pdfDoc, options);
 
         // 4. 更新狀態列文字
-        if (result.modifiedObjects === 0) {
+        if (result.modifiedObjects === 0 && !result.streamsModified) {
             addStatusMessage('未偵測到可清除的浮水印物件。請嘗試使用更多選項或更換檔案。', 'info');
+        } else if (result.modifiedObjects > 0) {
+            addStatusMessage(`已成功處理 ${result.modifiedObjects} 項浮水印物件／文字指令。`, 'success');
         } else {
-            addStatusMessage(`已成功置換或修改了 ${result.modifiedObjects} 個可疑浮水印物件。`, 'success');
+            addStatusMessage(`已成功更新 ${result.streamsModified} 個內容串流。`, 'success');
         }
 
         if (result.rebuildErrors && result.rebuildErrors > 0) {
@@ -155,17 +157,24 @@ processButton.addEventListener('click', async () => {
             );
         }
 
+        if (result.residualWarnings && result.residualWarnings > 0) {
+            addStatusMessage(
+                `⚠️ 注意：事後檢查偵測到 ${result.residualWarnings} 處可能殘留的資源參照，建議下載後以閱讀器確認顯示效果。`,
+                'info'
+            );
+        }
+
         // 5. 將重構後的 PDF 文件儲存回二進位陣列 (Uint8Array)
         addStatusMessage('正在封裝儲存 PDF 結構，產生無損 PDF 位元組串流...', 'info');
         let bytes = await pdfDoc.save();
 
-        // 5.5 若有實際清除物件且啟用「徹底清除」，使用本地 qpdf-wasm 回收未參照的孤兒物件（失敗時自動回退至 pdf-lib 輸出）
+        // 5.5 若有實際清除物件或改寫串流且啟用「徹底清除」，使用本地 qpdf-wasm 回收未參照的孤兒物件（失敗時自動回退至 pdf-lib 輸出）
         const deepCleanChk = document.getElementById('deepCleanOrphans');
-        if (result.modifiedObjects > 0 && deepCleanChk && deepCleanChk.checked) {
+        if ((result.modifiedObjects > 0 || result.streamsModified > 0) && deepCleanChk && deepCleanChk.checked) {
             try {
                 addStatusMessage('🧹 正在執行徹底清除（回收已刪除的孤兒物件）...', 'info');
                 const beforeSize = bytes.length;
-                bytes = await rewriteWithQpdfWasm(bytes);
+                bytes = await rewriteWithQpdfWasm(bytes, pdfDoc.getPageCount());
                 addStatusMessage(
                     `✅ 孤兒物件回收完成（${formatBytes(beforeSize)} → ${formatBytes(bytes.length)}）。`,
                     'success'

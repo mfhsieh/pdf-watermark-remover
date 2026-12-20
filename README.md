@@ -102,6 +102,7 @@
 
 | 指令 | 說明 |
 |------|------|
+| `npm run gen-fixtures` | 執行 `test/gen-fixtures.mjs`，以固定時間戳重現 `test/fixtures/` 合成測試 PDF。 |
 | `npm run test:unit` | 執行 Node 內建純函式單元測試 (`test/unit.test.mjs`)，驗證遮罩器、詞邊界、巨型文字分析與設定防呆。 |
 | `npm run test:fixtures` | 執行公開合成測試 Fixtures (`test/e2e-fixtures.mjs`，T01–T12)，以 `file://` 離線模式驗證核心清除與孤兒物件回收。 |
 | `npm run e2e`  | 執行端到端 (E2E) 測試 (`test/e2e.mjs`)，進行無頭瀏覽器操作與結果驗證（無私人樣本時自動回退至 `test:fixtures`）。 |
@@ -158,6 +159,10 @@
 
 ## 📦 Release Notes
 
+- **v2.5.6 (2026-12-21)**
+  - 🐛 **高風險邊界修復**：巢狀 Form 清除前先 clone `Resources` 寫回，修復雙 Form 共用同一資源字典時第二個串流未清理的回歸；`rewriteWithQpdfWasm` 補上輸出非空、可解析與頁數一致驗證，且 WASM 發生 `abort` 時自動重置引擎；遮罩器與解析器排除 `/` 前綴（修正 `/BI`、`/Q`、`/EMC` 名稱誤認）且未閉合 inline image 不盲目遮罩至結尾。
+  - 🛡️ **判定與清理精進**：修正 OCMD `AnyOn` 政策過刪（保留尚存其他圖層的物件僅剃除目標 ref）；修復跨頁共用 Direct Content 單串流守衛失效；`analyzeTextBlocks` 跨 `BT` 保留 `Tf` 並排除 `Tr 3` 不可見 OCR 文字層；支援 `#XX` PDF 名稱編碼；Form 預覽改以 `PDFRef` 定位並補強同 ref 別名偵測；分離串流重構失敗與殘留參照警告；補上舊版 `localStorage` 鍵名溫和遷移與極端門檻警示。
+  - 📜 **授權合規、文件與測試強化**：補齊 `vendor/THIRD_PARTY_LICENSES.txt` 完整第三方授權全文（並修正 `pako` 為 `MIT AND Zlib`）；同步更新 `doc/js_documentation.md` 與 `README.md`；移除 `index.html` 無效 CSP hash；E2E 補上零外部網路請求斷言、T13（共用嵌套 Resources）與 T14（離線加密解密）驗證。
 - **v2.5.5 (2026-12-20)**
   - 🛡️ **安全預選與精準清除**：補齊父層 `Pages` 樹 `Resources` 繼承解析；Direct Content 加入單串流頁面不自動預選守衛與詞邊界比對（並移除易誤殺預設鍵名 `wm`、`copy`）；新增 offset-preserving 內容串流遮罩器，改寫時完整保護字面字串、`%` 註解與 inline image，並改以 `BDC`/`BMC`/`EMC` 深度計數移除巢狀 OCG。
   - ✨ **判定統一與預覽補齊**：掃描／清除／預覽共用 `analyzeTextBlocks`（修正 `cm` 矩陣乘法順序與負 `Tf`）；高頻啟發式改看實際 `Do` 繪製頁數（`< 4` 頁僅標徽章不自動預選）；ExtGState 身分改為 `PDFRef`（支援 inline 字典與間接 `ca`/`CA`）並補齊即時預覽；遞迴掃描與清除加入 `visited` 防護環狀 Form。

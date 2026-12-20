@@ -63,6 +63,9 @@
 <dt><a href="#DEFAULT_KEY_KEYWORDS">DEFAULT_KEY_KEYWORDS</a> : <code>Array.&lt;string&gt;</code></dt>
 <dd><p>預設的資源鍵名與圖層名稱關鍵字</p>
 </dd>
+<dt><a href="#LEGACY_V254_KEY_KEYWORDS">LEGACY_V254_KEY_KEYWORDS</a> : <code>Array.&lt;string&gt;</code></dt>
+<dd><p>舊版 (&lt;= v2.5.4) 預設資源鍵名清單，僅用於溫和遷移未曾自訂過的使用者設定</p>
+</dd>
 <dt><a href="#DEFAULT_CONTENT_KEYWORDS">DEFAULT_CONTENT_KEYWORDS</a> : <code>Array.&lt;string&gt;</code></dt>
 <dd><p>預設的實際內容文字關鍵字</p>
 </dd>
@@ -213,14 +216,14 @@
 <dt><a href="#findOcgMarkedContentRanges">findOcgMarkedContentRanges(maskedText, cleanKey)</a> ⇒ <code>Array.&lt;{start: number, end: number}&gt;</code></dt>
 <dd><p>在遮罩後文字上，以深度計數找出所有 <code>/OC /Key BDC ... EMC</code> 完整區間（同時計數巢狀 BDC 與 BMC）</p>
 </dd>
-<dt><a href="#removeDeletedReferencesFromText">removeDeletedReferencesFromText(text, deletedXObjKeys, deletedExtGStateKeys, deletedOcgKeys, [removeLargeTextBlocks])</a> ⇒ <code>Object</code></dt>
+<dt><a href="#removeDeletedReferencesFromText">removeDeletedReferencesFromText(text, deletedXObjKeys, deletedExtGStateKeys, deletedOcgKeys, [removeLargeTextBlocks], [deletedShadingKeys], [deletedPatternKeys])</a> ⇒ <code>Object</code></dt>
 <dd><p>共用的字串置換輔助函式，用於從 Content Stream 中移除對已刪除資源的參照 (如 Do, gs, OCG)
 先透過 maskContentStream 遮罩字面字串、hex、註解與 inline image，再計算刪除區間套回原文，
-改寫完成後執行殘留參照事後檢查。</p>
+支援 PDF #XX 編碼鍵名；改寫完成後執行殘留參照事後檢查（計入 currentResidualWarnings）。</p>
 </dd>
-<dt><a href="#rebuildStreamWithoutReferences">rebuildStreamWithoutReferences(pdfDoc, stream, deletedXObjKeys, deletedExtGStateKeys, deletedOcgKeys, [removeLargeTextBlocks])</a> ⇒ <code>PDFRawStream</code> | <code>null</code></dt>
+<dt><a href="#rebuildStreamWithoutReferences">rebuildStreamWithoutReferences(pdfDoc, stream, deletedXObjKeys, deletedExtGStateKeys, deletedOcgKeys, [removeLargeTextBlocks], [deletedShadingKeys], [deletedPatternKeys])</a> ⇒ <code>Object</code> | <code>null</code></dt>
 <dd><p>共用串流重構邏輯：解碼二進位串流，抹除已刪除資源的參照指令，並重構為新的 PDFRawStream。
-若內容有被修改，則回傳重構後的新串流，否則回傳 null。</p>
+若內容有被修改，則回傳重構後的新串流與移除的巨型文字段數，否則回傳 null。</p>
 </dd>
 <dt><a href="#cleanContentStreams">cleanContentStreams(pdfDoc, page, deletedXObjKeys, deletedExtGStateKeys, deletedOcgKeys, [removeLargeTextBlocks])</a> ⇒ <code>number</code></dt>
 <dd><p>清理 content stream 中對已刪除資源的參考，防止 Acrobat Reader 報錯</p>
@@ -258,15 +261,18 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 </dd>
 <dt><a href="#removeDirectContent">removeDirectContent(pdfDoc, page, directContentsSet)</a> ⇒ <code>number</code></dt>
 <dd><p>策略四：檢查並清空可疑內容串流 (頁面直接內容)
-某些 PDF 會直接在 Contents 內容串流中以明文字串寫出浮水印文字（例如：/Tj &quot;CONFIDENTIAL&quot;）。
-由於 PDF 串流通常已被壓縮（FlateDecode），此處透過 getDecodedStreamContents() 在記憶體中解壓縮，
-轉為 UTF-8 明文字串比對特徵關鍵字。若命中，則清空該內容串流。</p>
+某些 PDF 會直接在 Contents 內容串流中寫出浮水印文字（例如：(CONFIDENTIAL) Tj）。
+由於 PDF 串流通常已被壓縮（FlateDecode），掃描階段已透過 getDecodedStreamContents()
+解碼為 Latin1 二進位字串並完成關鍵字比對，此處依待刪除清單安全移除目標串流。</p>
 </dd>
 <dt><a href="#removeExtGState">removeExtGState(pdfDoc, resources, ownerId, extGStatesSet)</a> ⇒ <code>Object</code></dt>
 <dd><p>策略七：清理 ExtGState 半透明狀態（依 PDFRef 或 inline owner key 精準比對）</p>
 </dd>
 <dt><a href="#referencesDeletedOCG">referencesDeletedOCG(pdfDoc, ocRef, ocgsSet)</a> ⇒ <code>boolean</code></dt>
-<dd><p>判斷指定的 /OC 參照是否指向待刪除的 OCG（直接參照或透過 OCMD 間接參照）</p>
+<dd><p>判斷指定的 /OC 參照是否應整體移除（支援直接 OCG 與 OCMD）。
+針對 OCMD（預設或明確政策為 AnyOn）：若 OCGs 陣列同時包含待刪與保留的 OCG，
+僅從 OCMD 的 OCGs 陣列剃除待刪 OCG 並回傳 false（保留物件／正文）；
+僅當所有 OCG 皆被移除（或 AllOn 政策下有任一必備 OCG 被刪）時才回傳 true。</p>
 </dd>
 <dt><a href="#removeOCGAnnotations">removeOCGAnnotations(pdfDoc, page, ocgsSet)</a> ⇒ <code>number</code></dt>
 <dd><p>策略六（頁面註解層級）：移除帶有 /OC 且指向待刪除 OCG（含 OCMD）的註解</p>
@@ -290,8 +296,12 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 <dd><p>從頁面或 Form XObject 中精確計算呼叫目標 XObject 時的累積變換矩陣 (CTM)
 支援跨越巢狀 Form XObject 進行深層搜尋，並以 path-local visited 防止環狀參照。</p>
 </dd>
-<dt><a href="#findFormXObjectInResources">findFormXObjectInResources(resourcesNode, cleanKeyName, ownerDoc, [visited])</a> ⇒ <code>Object</code> | <code>null</code></dt>
-<dd><p>在指定 Resources 中遞迴搜尋目標 Form XObject</p>
+<dt><a href="#findFormXObjectInResources">findFormXObjectInResources(resourcesNode, cleanKeyName, ownerDoc, [visited], [targetRefStr])</a> ⇒ <code>Object</code> | <code>null</code></dt>
+<dd><p>在指定 Resources 中遞迴搜尋目標 Form XObject（優先依 targetRefStr 精準比對，避免同名不同 ref 衝突）
+並回傳從起點到目標的 XObject 鍵名路徑 keyPath，供隔離預覽頁面精準定位重映射後的 PDFRef。</p>
+</dd>
+<dt><a href="#resolveFormRefByKeyPath">resolveFormRefByKeyPath(resourcesNode, keyPath, ownerDoc)</a> ⇒ <code>any</code> | <code>null</code></dt>
+<dd><p>沿著 XObject 鍵名路徑在目標文件（如 copyPages 後的 previewDoc）解析出已正確重映射的 PDFRef</p>
 </dd>
 <dt><a href="#ensurePreviewHighlightExtGState">ensurePreviewHighlightExtGState(previewDoc, page, extGStateName)</a></dt>
 <dd><p>共用輔助函式：確保頁面資源中存在預覽高亮專用的 ExtGState，用以設定紅框半透明度</p>
@@ -314,8 +324,8 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 <dt><a href="#formatMatrixToCm">formatMatrixToCm(matrix)</a> ⇒ <code>string</code></dt>
 <dd><p>將矩陣陣列轉換為 PDF cm 指令字串</p>
 </dd>
-<dt><a href="#generateFormXObjectPreviewUrl">generateFormXObjectPreviewUrl(keyName, pageIndex)</a> ⇒ <code>Promise.&lt;string&gt;</code></dt>
-<dd><p>生成 Form XObject 的即時預覽 URL</p>
+<dt><a href="#generateFormXObjectPreviewUrl">generateFormXObjectPreviewUrl(keyName, pageIndex, [targetRefStr])</a> ⇒ <code>Promise.&lt;string&gt;</code></dt>
+<dd><p>生成 Form XObject 的即時預覽 URL（優先以 targetRefStr 定位，避免同頁同名不同 ref 衝突）</p>
 </dd>
 <dt><a href="#generateImageXObjectPreviewUrl">generateImageXObjectPreviewUrl(keyName, rawStream, pageIndex)</a> ⇒ <code>Promise.&lt;string&gt;</code></dt>
 <dd><p>生成 Image XObject 的即時預覽 URL</p>
@@ -392,12 +402,16 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 <dd><p>延遲載入本地託管的 qpdf-wasm 引擎 (vendor/qpdf.js)
 採用傳統非 module <code>&lt;script&gt;</code> 動態載入搭配內嵌 WASM，確保在 file:// 離線雙擊開啟時也能零 CORS 正常運作。</p>
 </dd>
+<dt><a href="#resetQpdfWasmModule">resetQpdfWasmModule()</a> ⇒ <code>void</code></dt>
+<dd><p>重置 QPDF WASM 實例狀態（當 WASM 發生 abort 或執行期崩潰時呼叫，避免後續所有解密與 GC 重複失敗）</p>
+</dd>
 <dt><a href="#decryptWithQpdfWasm">decryptWithQpdfWasm(pdfBytes, password)</a> ⇒ <code>Promise.&lt;Uint8Array&gt;</code></dt>
 <dd><p>使用 qpdf-wasm 引擎解密加密的 PDF 文件</p>
 <p>支援所有標準的 PDF 加密演算法（AES-256、AES-128、RC4 等），並能正確修復損壞的 XRef 與 Object Stream。</p>
 </dd>
-<dt><a href="#rewriteWithQpdfWasm">rewriteWithQpdfWasm(pdfBytes)</a> ⇒ <code>Promise.&lt;Uint8Array&gt;</code></dt>
-<dd><p>使用 qpdf-wasm 重寫 PDF 輸出，物理回收已解除參照的孤兒物件並縮小檔案體積。</p>
+<dt><a href="#rewriteWithQpdfWasm">rewriteWithQpdfWasm(pdfBytes, [expectedPageCount])</a> ⇒ <code>Promise.&lt;Uint8Array&gt;</code></dt>
+<dd><p>使用 qpdf-wasm 重寫 PDF 輸出，物理回收已解除參照的孤兒物件。
+產出後會驗證位元組非空、可被 PDFDocument 載入且頁數與原本一致，不符即拋錯觸發回退。</p>
 </dd>
 <dt><a href="#promptForPassword">promptForPassword([isRetry])</a> ⇒ <code>Promise.&lt;(string|null)&gt;</code></dt>
 <dd><p>顯示密碼彈窗並等待使用者輸入</p>
@@ -429,8 +443,12 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 <dt><a href="#isPdfDelimiterOrSpace">isPdfDelimiterOrSpace(ch)</a> ⇒ <code>boolean</code></dt>
 <dd><p>判斷字元是否為 PDF 分隔符或空白字元</p>
 </dd>
+<dt><a href="#isOperatorLeadingBoundary">isOperatorLeadingBoundary(ch)</a> ⇒ <code>boolean</code></dt>
+<dd><p>判斷字元是否可作為 PDF operator 的合法前置邊界（排除 &#39;/&#39;，避免 /BI、/Q、/EMC 等名稱 token 被誤認成 operator）</p>
+</dd>
 <dt><a href="#findInlineImageEnd">findInlineImageEnd(text, biStart)</a> ⇒ <code>number</code></dt>
-<dd><p>檢查 text[biStart] 是否為獨立的 inline image 起始算符 BI，若是則找出對應 EI 的結束偏移。</p>
+<dd><p>檢查 text[biStart] 是否為獨立的 inline image 起始算符 BI，若是則找出對應 EI 的結束偏移。
+找不到合法 EI 時回傳 -1（不盲目遮罩到串流結尾，避免誤判導致後續串流全數失明）。</p>
 </dd>
 <dt><a href="#maskContentStream">maskContentStream(text)</a> ⇒ <code>string</code></dt>
 <dd><p>Offset-preserving PDF Content Stream 遮罩器。
@@ -476,10 +494,20 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 單串流頁面刪除整個 Contents 會清空整頁正文，因此僅在多串流頁面自動預選；
 單串流命中時仍會記錄於 entry.keywordMatched 並在 UI 顯示警告徽章。</p>
 </dd>
-<dt><a href="#analyzeTextBlocks">analyzeTextBlocks(rawStr, [threshold])</a> ⇒ <code>Object</code></dt>
+<dt><a href="#buildPdfNameRegexFragment">buildPdfNameRegexFragment(cleanKey)</a> ⇒ <code>string</code></dt>
+<dd><p>建構可同時匹配字面 PDF 名稱與 #XX 十六進位編碼名稱的正則片段。
+例如 &quot;Key Name&quot; 可同時匹配 &quot;Key Name&quot; 與 &quot;Key#20Name&quot;。</p>
+</dd>
+<dt><a href="#analyzeTextBlocks">analyzeTextBlocks(rawStr, [threshold], [preMasked])</a> ⇒ <code>Object</code></dt>
 <dd><p>共用巨型文字區塊分析函式（掃描、清除、預覽三處共用同一判定邏輯）。
-先透過 maskContentStream 遮罩字面字串／hex／註解／inline image，再追蹤 q/Q/cm 與 BT/ET/Tm/Tf，
-精確計算每段文字繪製指令的實際顯示大小 (|Tf| × Trm 垂直縮放)。</p>
+先透過 maskContentStream 遮罩字面字串／hex／註解／inline image，再追蹤 q/Q/cm、Tr、Tf 與 BT/ET/Tm，
+精確計算每段可見文字繪製指令的實際顯示大小 (|Tf| × Trm 垂直縮放)。</p>
+<p>注意：</p>
+<ul>
+<li>Tf 與 Tr 屬於 PDF text state，跨 BT...ET 保留（且隨 q/Q 堆疊保存與還原）。</li>
+<li>Tr = 3 代表不可見文字（常見於掃描檔 OCR 隱藏文字層），自動排除避免誤刪。</li>
+<li>所有 operator 均排除前綴 &#39;/&#39;，避免 /Q、/BT 等名稱 token 干擾狀態機。</li>
+</ul>
 </dd>
 <dt><a href="#isSuspectTextBlock">isSuspectTextBlock(rawStr)</a> ⇒ <code>boolean</code></dt>
 <dd><p>策略 5: 巨型文字區塊 (TextBlocks) 判定
@@ -637,6 +665,12 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 
 ## DEFAULT\_KEY\_KEYWORDS : <code>Array.&lt;string&gt;</code>
 預設的資源鍵名與圖層名稱關鍵字
+
+**Kind**: global constant  
+<a name="LEGACY_V254_KEY_KEYWORDS"></a>
+
+## LEGACY\_V254\_KEY\_KEYWORDS : <code>Array.&lt;string&gt;</code>
+舊版 (<= v2.5.4) 預設資源鍵名清單，僅用於溫和遷移未曾自訂過的使用者設定
 
 **Kind**: global constant  
 <a name="DEFAULT_CONTENT_KEYWORDS"></a>
@@ -993,10 +1027,10 @@ STRATEGY_REGISTRY 將各種清理策略封裝註冊。
 
 <a name="removeDeletedReferencesFromText"></a>
 
-## removeDeletedReferencesFromText(text, deletedXObjKeys, deletedExtGStateKeys, deletedOcgKeys, [removeLargeTextBlocks]) ⇒ <code>Object</code>
+## removeDeletedReferencesFromText(text, deletedXObjKeys, deletedExtGStateKeys, deletedOcgKeys, [removeLargeTextBlocks], [deletedShadingKeys], [deletedPatternKeys]) ⇒ <code>Object</code>
 共用的字串置換輔助函式，用於從 Content Stream 中移除對已刪除資源的參照 (如 Do, gs, OCG)
 先透過 maskContentStream 遮罩字面字串、hex、註解與 inline image，再計算刪除區間套回原文，
-改寫完成後執行殘留參照事後檢查。
+支援 PDF #XX 編碼鍵名；改寫完成後執行殘留參照事後檢查（計入 currentResidualWarnings）。
 
 **Kind**: global function  
 **Returns**: <code>Object</code> - 置換結果  
@@ -1008,15 +1042,17 @@ STRATEGY_REGISTRY 將各種清理策略封裝註冊。
 | deletedExtGStateKeys | <code>Array.&lt;string&gt;</code> |  | 被刪除的 ExtGState 鍵名清單 |
 | deletedOcgKeys | <code>Array.&lt;string&gt;</code> |  | 被刪除的 OCG 鍵名清單 |
 | [removeLargeTextBlocks] | <code>boolean</code> | <code>false</code> | 是否清除巨型文字區塊 |
+| [deletedShadingKeys] | <code>Array.&lt;string&gt;</code> | <code>[]</code> | 被刪除的 Shading 鍵名清單 |
+| [deletedPatternKeys] | <code>Array.&lt;string&gt;</code> | <code>[]</code> | 被刪除的 Pattern 鍵名清單 |
 
 <a name="rebuildStreamWithoutReferences"></a>
 
-## rebuildStreamWithoutReferences(pdfDoc, stream, deletedXObjKeys, deletedExtGStateKeys, deletedOcgKeys, [removeLargeTextBlocks]) ⇒ <code>PDFRawStream</code> \| <code>null</code>
+## rebuildStreamWithoutReferences(pdfDoc, stream, deletedXObjKeys, deletedExtGStateKeys, deletedOcgKeys, [removeLargeTextBlocks], [deletedShadingKeys], [deletedPatternKeys]) ⇒ <code>Object</code> \| <code>null</code>
 共用串流重構邏輯：解碼二進位串流，抹除已刪除資源的參照指令，並重構為新的 PDFRawStream。
-若內容有被修改，則回傳重構後的新串流，否則回傳 null。
+若內容有被修改，則回傳重構後的新串流與移除的巨型文字段數，否則回傳 null。
 
 **Kind**: global function  
-**Returns**: <code>PDFRawStream</code> \| <code>null</code> - 重構後的新串流物件  
+**Returns**: <code>Object</code> \| <code>null</code> - 重構結果  
 
 | Param | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -1026,6 +1062,8 @@ STRATEGY_REGISTRY 將各種清理策略封裝註冊。
 | deletedExtGStateKeys | <code>Array.&lt;string&gt;</code> |  | 被刪除的 ExtGState 鍵名清單 |
 | deletedOcgKeys | <code>Array.&lt;string&gt;</code> |  | 被刪除的 OCG 鍵名清單 |
 | [removeLargeTextBlocks] | <code>boolean</code> | <code>false</code> | 是否清除巨型文字區塊 |
+| [deletedShadingKeys] | <code>Array.&lt;string&gt;</code> | <code>[]</code> | 被刪除的 Shading 鍵名清單 |
+| [deletedPatternKeys] | <code>Array.&lt;string&gt;</code> | <code>[]</code> | 被刪除的 Pattern 鍵名清單 |
 
 <a name="cleanContentStreams"></a>
 
@@ -1178,9 +1216,9 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 
 ## removeDirectContent(pdfDoc, page, directContentsSet) ⇒ <code>number</code>
 策略四：檢查並清空可疑內容串流 (頁面直接內容)
-某些 PDF 會直接在 Contents 內容串流中以明文字串寫出浮水印文字（例如：/Tj "CONFIDENTIAL"）。
-由於 PDF 串流通常已被壓縮（FlateDecode），此處透過 getDecodedStreamContents() 在記憶體中解壓縮，
-轉為 UTF-8 明文字串比對特徵關鍵字。若命中，則清空該內容串流。
+某些 PDF 會直接在 Contents 內容串流中寫出浮水印文字（例如：(CONFIDENTIAL) Tj）。
+由於 PDF 串流通常已被壓縮（FlateDecode），掃描階段已透過 getDecodedStreamContents()
+解碼為 Latin1 二進位字串並完成關鍵字比對，此處依待刪除清單安全移除目標串流。
 
 **Kind**: global function  
 **Returns**: <code>number</code> - 處理掉的頁面直接內容 (Direct Content) 數量  
@@ -1209,9 +1247,13 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 <a name="referencesDeletedOCG"></a>
 
 ## referencesDeletedOCG(pdfDoc, ocRef, ocgsSet) ⇒ <code>boolean</code>
-判斷指定的 /OC 參照是否指向待刪除的 OCG（直接參照或透過 OCMD 間接參照）
+判斷指定的 /OC 參照是否應整體移除（支援直接 OCG 與 OCMD）。
+針對 OCMD（預設或明確政策為 AnyOn）：若 OCGs 陣列同時包含待刪與保留的 OCG，
+僅從 OCMD 的 OCGs 陣列剃除待刪 OCG 並回傳 false（保留物件／正文）；
+僅當所有 OCG 皆被移除（或 AllOn 政策下有任一必備 OCG 被刪）時才回傳 true。
 
 **Kind**: global function  
+**Returns**: <code>boolean</code> - 是否應移除綁定此 /OC 的物件  
 
 | Param | Type | Description |
 | --- | --- | --- |
@@ -1319,11 +1361,12 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 
 <a name="findFormXObjectInResources"></a>
 
-## findFormXObjectInResources(resourcesNode, cleanKeyName, ownerDoc, [visited]) ⇒ <code>Object</code> \| <code>null</code>
-在指定 Resources 中遞迴搜尋目標 Form XObject
+## findFormXObjectInResources(resourcesNode, cleanKeyName, ownerDoc, [visited], [targetRefStr]) ⇒ <code>Object</code> \| <code>null</code>
+在指定 Resources 中遞迴搜尋目標 Form XObject（優先依 targetRefStr 精準比對，避免同名不同 ref 衝突）
+並回傳從起點到目標的 XObject 鍵名路徑 keyPath，供隔離預覽頁面精準定位重映射後的 PDFRef。
 
 **Kind**: global function  
-**Returns**: <code>Object</code> \| <code>null</code> - 找到的參照與物件，若無則回傳 null  
+**Returns**: <code>Object</code> \| <code>null</code> - 找到的參照、物件與鍵名路徑，若無則回傳 null  
 
 | Param | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -1331,6 +1374,21 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 | cleanKeyName | <code>string</code> |  | 目標 Form XObject 的鍵名 (不含斜線) |
 | ownerDoc | <code>PDFDocument</code> |  | 擁有該資源的 PDFDocument 實例 |
 | [visited] | <code>Set.&lt;string&gt;</code> | <code>new Set()</code> | 用於防止循環參照的已訪問集合 |
+| [targetRefStr] | <code>string</code> \| <code>null</code> | <code>null</code> | 目標物件參照字串（可選，提供時嚴格依 ref 比對） |
+
+<a name="resolveFormRefByKeyPath"></a>
+
+## resolveFormRefByKeyPath(resourcesNode, keyPath, ownerDoc) ⇒ <code>any</code> \| <code>null</code>
+沿著 XObject 鍵名路徑在目標文件（如 copyPages 後的 previewDoc）解析出已正確重映射的 PDFRef
+
+**Kind**: global function  
+**Returns**: <code>any</code> \| <code>null</code> - 對應的 PDFRef，若路徑無效則回傳 null  
+
+| Param | Type | Description |
+| --- | --- | --- |
+| resourcesNode | <code>PDFObject</code> \| <code>PDFDict</code> | 起始 Resources 節點 |
+| keyPath | <code>Array.&lt;string&gt;</code> | 逐層 XObject 鍵名路徑（不含斜線） |
+| ownerDoc | <code>PDFDocument</code> | 擁有該資源的 PDFDocument 實例 |
 
 <a name="ensurePreviewHighlightExtGState"></a>
 
@@ -1428,16 +1486,17 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 
 <a name="generateFormXObjectPreviewUrl"></a>
 
-## generateFormXObjectPreviewUrl(keyName, pageIndex) ⇒ <code>Promise.&lt;string&gt;</code>
-生成 Form XObject 的即時預覽 URL
+## generateFormXObjectPreviewUrl(keyName, pageIndex, [targetRefStr]) ⇒ <code>Promise.&lt;string&gt;</code>
+生成 Form XObject 的即時預覽 URL（優先以 targetRefStr 定位，避免同頁同名不同 ref 衝突）
 
 **Kind**: global function  
 **Returns**: <code>Promise.&lt;string&gt;</code> - Blob URL  
 
-| Param | Type | Description |
-| --- | --- | --- |
-| keyName | <code>string</code> | 資源鍵名 |
-| pageIndex | <code>number</code> | 頁面索引 (0-indexed) |
+| Param | Type | Default | Description |
+| --- | --- | --- | --- |
+| keyName | <code>string</code> |  | 資源鍵名 |
+| pageIndex | <code>number</code> |  | 頁面索引 (0-indexed) |
+| [targetRefStr] | <code>string</code> \| <code>null</code> | <code>null</code> | 目標 Form 的 PDFRef 字串 |
 
 <a name="generateImageXObjectPreviewUrl"></a>
 
@@ -1727,6 +1786,12 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 
 **Kind**: global function  
 **Returns**: <code>Promise.&lt;any&gt;</code> - 初始化完成的 QPDF WASM 實例  
+<a name="resetQpdfWasmModule"></a>
+
+## resetQpdfWasmModule() ⇒ <code>void</code>
+重置 QPDF WASM 實例狀態（當 WASM 發生 abort 或執行期崩潰時呼叫，避免後續所有解密與 GC 重複失敗）
+
+**Kind**: global function  
 <a name="decryptWithQpdfWasm"></a>
 
 ## decryptWithQpdfWasm(pdfBytes, password) ⇒ <code>Promise.&lt;Uint8Array&gt;</code>
@@ -1744,15 +1809,17 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 
 <a name="rewriteWithQpdfWasm"></a>
 
-## rewriteWithQpdfWasm(pdfBytes) ⇒ <code>Promise.&lt;Uint8Array&gt;</code>
-使用 qpdf-wasm 重寫 PDF 輸出，物理回收已解除參照的孤兒物件並縮小檔案體積。
+## rewriteWithQpdfWasm(pdfBytes, [expectedPageCount]) ⇒ <code>Promise.&lt;Uint8Array&gt;</code>
+使用 qpdf-wasm 重寫 PDF 輸出，物理回收已解除參照的孤兒物件。
+產出後會驗證位元組非空、可被 PDFDocument 載入且頁數與原本一致，不符即拋錯觸發回退。
 
 **Kind**: global function  
 **Returns**: <code>Promise.&lt;Uint8Array&gt;</code> - 經 qpdf 回收孤兒物件後的 PDF 位元組陣列  
 
-| Param | Type | Description |
-| --- | --- | --- |
-| pdfBytes | <code>Uint8Array</code> | pdf-lib 輸出的 PDF 位元組陣列 |
+| Param | Type | Default | Description |
+| --- | --- | --- | --- |
+| pdfBytes | <code>Uint8Array</code> |  | pdf-lib 輸出的 PDF 位元組陣列 |
+| [expectedPageCount] | <code>number</code> \| <code>null</code> | <code></code> | 預期的總頁數（供完整性驗證） |
 
 <a name="promptForPassword"></a>
 
@@ -1845,10 +1912,22 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 | --- | --- | --- |
 | ch | <code>string</code> \| <code>undefined</code> | 單一字元（或字串邊界 undefined） |
 
+<a name="isOperatorLeadingBoundary"></a>
+
+## isOperatorLeadingBoundary(ch) ⇒ <code>boolean</code>
+判斷字元是否可作為 PDF operator 的合法前置邊界（排除 '/'，避免 /BI、/Q、/EMC 等名稱 token 被誤認成 operator）
+
+**Kind**: global function  
+
+| Param | Type | Description |
+| --- | --- | --- |
+| ch | <code>string</code> \| <code>undefined</code> | 前一個字元 |
+
 <a name="findInlineImageEnd"></a>
 
 ## findInlineImageEnd(text, biStart) ⇒ <code>number</code>
 檢查 text[biStart] 是否為獨立的 inline image 起始算符 BI，若是則找出對應 EI 的結束偏移。
+找不到合法 EI 時回傳 -1（不盲目遮罩到串流結尾，避免誤判導致後續串流全數失明）。
 
 **Kind**: global function  
 **Returns**: <code>number</code> - 若為合法 inline image 區段，回傳結束索引（不含）；否則回傳 -1  
@@ -1994,12 +2073,30 @@ Offset-preserving PDF Content Stream 遮罩器。
 | --- | --- | --- |
 | entry | <code>Object</code> | 頁面直接內容偵測 Entry |
 
+<a name="buildPdfNameRegexFragment"></a>
+
+## buildPdfNameRegexFragment(cleanKey) ⇒ <code>string</code>
+建構可同時匹配字面 PDF 名稱與 #XX 十六進位編碼名稱的正則片段。
+例如 "Key Name" 可同時匹配 "Key Name" 與 "Key#20Name"。
+
+**Kind**: global function  
+**Returns**: <code>string</code> - 正則表達式片段  
+
+| Param | Type | Description |
+| --- | --- | --- |
+| cleanKey | <code>string</code> | 不含前綴斜線的資源鍵名 |
+
 <a name="analyzeTextBlocks"></a>
 
-## analyzeTextBlocks(rawStr, [threshold]) ⇒ <code>Object</code>
+## analyzeTextBlocks(rawStr, [threshold], [preMasked]) ⇒ <code>Object</code>
 共用巨型文字區塊分析函式（掃描、清除、預覽三處共用同一判定邏輯）。
-先透過 maskContentStream 遮罩字面字串／hex／註解／inline image，再追蹤 q/Q/cm 與 BT/ET/Tm/Tf，
-精確計算每段文字繪製指令的實際顯示大小 (|Tf| × Trm 垂直縮放)。
+先透過 maskContentStream 遮罩字面字串／hex／註解／inline image，再追蹤 q/Q/cm、Tr、Tf 與 BT/ET/Tm，
+精確計算每段可見文字繪製指令的實際顯示大小 (|Tf| × Trm 垂直縮放)。
+
+注意：
+- Tf 與 Tr 屬於 PDF text state，跨 BT...ET 保留（且隨 q/Q 堆疊保存與還原）。
+- Tr = 3 代表不可見文字（常見於掃描檔 OCR 隱藏文字層），自動排除避免誤刪。
+- 所有 operator 均排除前綴 '/'，避免 /Q、/BT 等名稱 token 干擾狀態機。
 
 **Kind**: global function  
 
@@ -2007,6 +2104,7 @@ Offset-preserving PDF Content Stream 遮罩器。
 | --- | --- | --- | --- |
 | rawStr | <code>string</code> |  | 原始 PDF 內容串流文字 |
 | [threshold] | <code>number</code> | <code>LARGE_TEXT_SIZE_THRESHOLD</code> | 巨型文字門檻值 |
+| [preMasked] | <code>string</code> \| <code>null</code> | <code>null</code> | 可選的已遮罩字串（避免同一串流重複執行 maskContentStream） |
 
 <a name="isSuspectTextBlock"></a>
 

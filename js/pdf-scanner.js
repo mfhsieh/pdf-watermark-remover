@@ -108,7 +108,7 @@ function getCTMForXObject(
         const data = getDecodedStreamContents(stream);
         const text = maskContentStream(decodeBinaryToText(data));
 
-        const tokenRegex = /(\/[^\s/<>\[\]()]+|\b(?:q|Q|cm|Do)\b|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)/g;
+        const tokenRegex = /(\/[^\s/<>\[\]()]+|(?<!\/)\b(?:q|Q|cm|Do)\b|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)/g;
         let match;
         let buffer = [];
 
@@ -181,14 +181,16 @@ function getCTMForXObject(
 }
 
 /**
- * 在指定 Resources 中遞迴搜尋目標 Form XObject
+ * 在指定 Resources 中遞迴搜尋目標 Form XObject（優先依 targetRefStr 精準比對，避免同名不同 ref 衝突）
+ * 並回傳從起點到目標的 XObject 鍵名路徑 keyPath，供隔離預覽頁面精準定位重映射後的 PDFRef。
  * @param {PDFObject|PDFDict} resourcesNode - 欲搜尋的 Resources 節點
  * @param {string} cleanKeyName - 目標 Form XObject 的鍵名 (不含斜線)
  * @param {PDFDocument} ownerDoc - 擁有該資源的 PDFDocument 實例
  * @param {Set<string>} [visited=new Set()] - 用於防止循環參照的已訪問集合
- * @returns {{ref: any, obj: any}|null} 找到的參照與物件，若無則回傳 null
+ * @param {string|null} [targetRefStr=null] - 目標物件參照字串（可選，提供時嚴格依 ref 比對）
+ * @returns {{ref: any, obj: any, keyPath: string[]}|null} 找到的參照、物件與鍵名路徑，若無則回傳 null
  */
-function findFormXObjectInResources(resourcesNode, cleanKeyName, ownerDoc, visited = new Set()) {
+function findFormXObjectInResources(resourcesNode, cleanKeyName, ownerDoc, visited = new Set(), targetRefStr = null) {
     if (!resourcesNode) return null;
 
     const resources = ownerDoc.context.lookup(resourcesNode);
@@ -200,10 +202,19 @@ function findFormXObjectInResources(resourcesNode, cleanKeyName, ownerDoc, visit
     const xObjects = ownerDoc.context.lookup(xObjectsNode);
     if (!(xObjects instanceof PDFDict)) return null;
 
-    const targetKey = PDFName.of(cleanKeyName);
-    if (xObjects.has(targetKey)) {
-        const ref = xObjects.get(targetKey);
-        return { ref, obj: ownerDoc.context.lookup(ref) };
+    if (targetRefStr) {
+        for (const key of xObjects.keys()) {
+            const ref = xObjects.get(key);
+            if (ref && ref.toString() === targetRefStr) {
+                return { ref, obj: ownerDoc.context.lookup(ref), keyPath: [key.value().replace(/^\//, '')] };
+            }
+        }
+    } else {
+        const targetKey = PDFName.of(cleanKeyName);
+        if (xObjects.has(targetKey)) {
+            const ref = xObjects.get(targetKey);
+            return { ref, obj: ownerDoc.context.lookup(ref), keyPath: [cleanKeyName] };
+        }
     }
 
     for (const key of xObjects.keys()) {
@@ -220,12 +231,56 @@ function findFormXObjectInResources(resourcesNode, cleanKeyName, ownerDoc, visit
         const subtype = ownerDoc.context.lookup(xObj.dict.get(PDFName.of('Subtype')));
         if (subtype instanceof PDFName && subtype.toString() === '/Form') {
             const nestedResourcesNode = xObj.dict.get(PDFName.of('Resources'));
-            const nestedResult = findFormXObjectInResources(nestedResourcesNode, cleanKeyName, ownerDoc, visited);
-            if (nestedResult) return nestedResult;
+            const nestedResult = findFormXObjectInResources(
+                nestedResourcesNode,
+                cleanKeyName,
+                ownerDoc,
+                visited,
+                targetRefStr
+            );
+            if (nestedResult) {
+                return {
+                    ref: nestedResult.ref,
+                    obj: nestedResult.obj,
+                    keyPath: [key.value().replace(/^\//, ''), ...nestedResult.keyPath],
+                };
+            }
         }
     }
 
     return null;
+}
+
+/**
+ * 沿著 XObject 鍵名路徑在目標文件（如 copyPages 後的 previewDoc）解析出已正確重映射的 PDFRef
+ * @param {PDFObject|PDFDict} resourcesNode - 起始 Resources 節點
+ * @param {string[]} keyPath - 逐層 XObject 鍵名路徑（不含斜線）
+ * @param {PDFDocument} ownerDoc - 擁有該資源的 PDFDocument 實例
+ * @returns {any|null} 對應的 PDFRef，若路徑無效則回傳 null
+ */
+function resolveFormRefByKeyPath(resourcesNode, keyPath, ownerDoc) {
+    if (!resourcesNode || !Array.isArray(keyPath) || keyPath.length === 0) return null;
+    let currentResNode = resourcesNode;
+    let resolvedRef = null;
+
+    for (let i = 0; i < keyPath.length; i++) {
+        const resources = ownerDoc.context.lookup(currentResNode);
+        if (!(resources instanceof PDFDict)) return null;
+        const xObjects = ownerDoc.context.lookup(resources.get(PDFName.of('XObject')));
+        if (!(xObjects instanceof PDFDict)) return null;
+
+        const ref = xObjects.get(PDFName.of(keyPath[i]));
+        if (!ref) return null;
+        resolvedRef = ref;
+
+        if (i < keyPath.length - 1) {
+            const xObj = ownerDoc.context.lookup(ref);
+            if (!(xObj instanceof PDFRawStream)) return null;
+            currentResNode = xObj.dict.get(PDFName.of('Resources'));
+            if (!currentResNode) return null;
+        }
+    }
+    return resolvedRef;
 }
 
 /**
@@ -372,19 +427,26 @@ function formatMatrixToCm(matrix) {
 }
 
 /**
- * 生成 Form XObject 的即時預覽 URL
+ * 生成 Form XObject 的即時預覽 URL（優先以 targetRefStr 定位，避免同頁同名不同 ref 衝突）
  * @param {string} keyName - 資源鍵名
  * @param {number} pageIndex - 頁面索引 (0-indexed)
+ * @param {string|null} [targetRefStr=null] - 目標 Form 的 PDFRef 字串
  * @returns {Promise<string>} Blob URL
  */
-async function generateFormXObjectPreviewUrl(keyName, pageIndex) {
+async function generateFormXObjectPreviewUrl(keyName, pageIndex, targetRefStr = null) {
     const srcDoc = cachedPdfDocument || (await PDFDocument.load(cachedDecryptedBytes));
     const srcPage = srcDoc.getPage(pageIndex);
     // 安全清除可能重複的前綴斜線，防止產出 //Fm0 破壞 PDF 資源定址
     const cleanKeyName = keyName.replace(/^\//, '');
 
     // 1. 深入尋找該 Form XObject 的物件參照，支援繼承 Resources 與巢狀 Form Resource
-    const foundForm = findFormXObjectInResources(getPageResources(srcPage.node), cleanKeyName, srcDoc);
+    const foundForm = findFormXObjectInResources(
+        getPageResources(srcPage.node),
+        cleanKeyName,
+        srcDoc,
+        new Set(),
+        targetRefStr
+    );
     if (!foundForm || !foundForm.obj) {
         throw new Error('找不到該 Form 物件，無法產生預覽。');
     }
@@ -393,15 +455,21 @@ async function generateFormXObjectPreviewUrl(keyName, pageIndex) {
     // 2. 呼叫共用輔助函式：建立隔離沙盒頁面
     const { previewDoc, page, pageResources, xObjects } = await createIsolatedPreviewDoc(srcDoc, pageIndex);
 
-    // 3. 如果目標 XObject 是巢狀定義在另一個 Form 內，把它補回頂層 XObject 字典中
-    if (!xObjects.has(PDFName.of(cleanKeyName))) {
-        const nestedRef = findFormXObjectInResources(pageResources, cleanKeyName, previewDoc);
-        if (nestedRef && nestedRef.ref) {
-            xObjects.set(PDFName.of(cleanKeyName), nestedRef.ref);
+    // 3. 沿著 copyPages 已重映射的 keyPath 取出 previewDoc 內的精準 PDFRef，避免跨 doc clone 造成字型/子圖 ref 斷裂
+    const previewKeyName = 'PreviewTargetForm';
+    const mappedRef = resolveFormRefByKeyPath(pageResources, foundForm.keyPath, previewDoc);
+    let drawKeyName = cleanKeyName;
+    if (mappedRef) {
+        xObjects.set(PDFName.of(previewKeyName), mappedRef);
+        drawKeyName = previewKeyName;
+    } else if (!xObjects.has(PDFName.of(cleanKeyName))) {
+        const fallbackFound = findFormXObjectInResources(pageResources, cleanKeyName, previewDoc, new Set(), null);
+        if (fallbackFound && fallbackFound.ref) {
+            xObjects.set(PDFName.of(cleanKeyName), fallbackFound.ref);
         }
     }
 
-    const clonedFm = previewDoc.context.lookup(xObjects.get(PDFName.of(cleanKeyName)));
+    const clonedFm = previewDoc.context.lookup(xObjects.get(PDFName.of(drawKeyName)));
     if (clonedFm instanceof PDFRawStream) {
         clonedFm.dict.delete(PDFName.of('OC'));
     }
@@ -424,16 +492,21 @@ async function generateFormXObjectPreviewUrl(keyName, pageIndex) {
     const boxCmd = getPreviewHighlightRawCommand(previewDoc, page, x0, y0, w, h);
 
     // 4. 嘗試從原頁面提取精準的累積變換矩陣 (CTM)，支援巢狀 Form 解析
-    let matrix = getCTMForXObject(srcDoc, srcPage, cleanKeyName, foundForm.ref ? foundForm.ref.toString() : null);
+    let matrix = getCTMForXObject(
+        srcDoc,
+        srcPage,
+        cleanKeyName,
+        targetRefStr || (foundForm.ref ? foundForm.ref.toString() : null)
+    );
 
     let drawCommand;
     if (matrix) {
         // 用精準計算的矩陣還原旋轉與平移！並在同一個座標系畫上紅框
-        drawCommand = `q\n${formatMatrixToCm(matrix)}\n/${cleanKeyName} Do\n${boxCmd}\nQ`;
+        drawCommand = `q\n${formatMatrixToCm(matrix)}\n/${drawKeyName} Do\n${boxCmd}\nQ`;
     } else {
         // Fallback：不再強制平移至 (0,0)，讓 XObject 保持在自己 BBox 的原始座標上
         // 同樣補上紅框
-        drawCommand = `q /${cleanKeyName} Do \n${boxCmd}\nQ`;
+        drawCommand = `q /${drawKeyName} Do \n${boxCmd}\nQ`;
     }
 
     return await applyPreviewContentAndSave(previewDoc, page, drawCommand);
@@ -843,7 +916,15 @@ function scanAnnotations(scanDoc, page, pageIndex) {
  * @param {Function} isSuspectFn - 判斷是否為浮水印的回呼函式
  * @param {string[]} destroyList - 待刪除清單
  */
-function registerOrUpdateXObject(detectedMap, refStr, pageIndex, createEntryFn, isSuspectFn, destroyList) {
+function registerOrUpdateXObject(
+    detectedMap,
+    refStr,
+    pageIndex,
+    createEntryFn,
+    isSuspectFn,
+    destroyList,
+    aliasKeyName = null
+) {
     if (!detectedMap.has(refStr)) {
         const entry = createEntryFn();
         detectedMap.set(refStr, entry);
@@ -854,6 +935,10 @@ function registerOrUpdateXObject(detectedMap, refStr, pageIndex, createEntryFn, 
         const entry = detectedMap.get(refStr);
         if (entry && !entry.pages.includes(pageIndex + 1)) {
             entry.pages.push(pageIndex + 1);
+        }
+        // 同 ref 在不同頁或巢狀層以別名出現時，若別名命中鍵名特徵亦補進待刪除清單
+        if (aliasKeyName && isSuspectKeyName(aliasKeyName) && !destroyList.includes(refStr)) {
+            destroyList.push(refStr);
         }
     }
 }
@@ -992,7 +1077,8 @@ function scanResources(scanDoc, page, pageIndex) {
                                         ref: xObjRef,
                                     }),
                                     (entry) => isSuspectFormXObject(entry, rawStr),
-                                    formXObjectsToDestroy
+                                    formXObjectsToDestroy,
+                                    keyName
                                 );
 
                                 // 遞迴掃描巢狀 Form XObject 內部的 Resources
@@ -1029,7 +1115,8 @@ function scanResources(scanDoc, page, pageIndex) {
                                     rawStream: xObj,
                                 }),
                                 (entry) => isSuspectKeyName(entry.keyName),
-                                imagesToDestroy
+                                imagesToDestroy,
+                                keyName
                             );
                         }
                     }
@@ -1080,7 +1167,8 @@ function scanResources(scanDoc, page, pageIndex) {
                             strokeOpacity: strokeOpacity,
                         }),
                         isSuspectExtGState,
-                        extGStatesToDestroy
+                        extGStatesToDestroy,
+                        keyName
                     );
                 }
             }
@@ -1137,20 +1225,25 @@ function scanDirectContent(scanDoc, page, pageIndex) {
                     const rawStr = decodeBinaryToText(data);
                     const keywordMatched = isSuspectContentText(rawStr);
 
-                    registerSuspectEntry(
-                        detectedDirectContents,
-                        refStr,
-                        {
-                            page: pageIndex + 1,
-                            ref: streamRef,
-                            rawText: rawStr,
-                            streamIndex: entry.index,
-                            streamCount: streamCount,
-                            keywordMatched: keywordMatched,
-                        },
-                        isSuspectDirectContent,
-                        directContentsToDestroy
-                    );
+                    const existing = detectedDirectContents.get(refStr);
+                    const mergedStreamCount = existing ? Math.min(existing.streamCount, streamCount) : streamCount;
+                    const mergedEntry = {
+                        page: existing ? existing.page : pageIndex + 1,
+                        ref: streamRef,
+                        rawText: rawStr,
+                        streamIndex: entry.index,
+                        streamCount: mergedStreamCount,
+                        keywordMatched: existing ? existing.keywordMatched || keywordMatched : keywordMatched,
+                    };
+
+                    detectedDirectContents.set(refStr, mergedEntry);
+                    // 若同一串流跨頁共用且任一頁為單串流，不可自動預選；若先前已被加入則主動移出
+                    if (isSuspectDirectContent(mergedEntry)) {
+                        if (!directContentsToDestroy.includes(refStr)) directContentsToDestroy.push(refStr);
+                    } else {
+                        const existingIdx = directContentsToDestroy.indexOf(refStr);
+                        if (existingIdx !== -1) directContentsToDestroy.splice(existingIdx, 1);
+                    }
 
                     // 策略 5：巨型文字區塊偵測（與清除端共用 analyzeTextBlocks）
                     if (isSuspectTextBlock(rawStr)) {
