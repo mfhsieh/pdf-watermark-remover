@@ -26,13 +26,13 @@ let previewUrlCache = [];
 let lastSuccessPassword = null;
 
 // 2. 表單外部物件 (Form XObject) 狀態管理
-/** @type {Map<string, string>} 偵測到的表單外部物件 (key = raw stream text, value = extracted display string) */
+/** @type {Map<string, {keyName: string, pages: number[], drawnPages: number[], rawStr: string, ref: any, isHeuristic: boolean, isHeuristicAutoSelect: boolean}>} 偵測到的表單外部物件（key = refStr） */
 const detectedFormXObjects = new Map();
-/** @type {string[]} 儲存使用者勾選要刪除的 raw stream text */
+/** @type {string[]} 儲存使用者勾選要刪除的表單外部物件參照字串 */
 const formXObjectsToDestroy = [];
 
 // 3. 影像外部物件 (Image XObject) 狀態管理
-/** @type {Map<string, {keyName: string, pages: number[], ref: any, rawStream: string, width: number, height: number, filterStr: string}>} 影像外部物件狀態（key = refStr） */
+/** @type {Map<string, {keyName: string, pages: number[], drawnPages: number[], ref: any, rawStream: any, width: number|string, height: number|string, filterStr: string, isHeuristic: boolean, isHeuristicAutoSelect: boolean}>} 影像外部物件狀態（key = refStr） */
 const detectedImages = new Map();
 /** @type {string[]} 儲存選定要清除的影像外部物件鍵值 */
 const imagesToDestroy = [];
@@ -44,7 +44,7 @@ const detectedAnnotations = new Map();
 const annotsToDestroy = [];
 
 // 5. 頁面直接內容 (Direct Content) 狀態管理
-/** @type {Map<string, {page: number, ref: any, rawText: string, streamIndex: number}>} 頁面直接內容狀態（key = streamRefStr） */
+/** @type {Map<string, {page: number, ref: any, rawText: string, streamIndex: number|null, streamCount: number, keywordMatched: boolean}>} 頁面直接內容狀態（key = streamRefStr） */
 const detectedDirectContents = new Map();
 /** @type {string[]} 儲存選定要清空的頁面直接內容參照字串 */
 const directContentsToDestroy = [];
@@ -62,7 +62,7 @@ const detectedOCGs = new Map();
 const ocgsToDestroy = [];
 
 // 8. 延伸圖形狀態 (ExtGState) 狀態管理
-/** @type {Map<string, {keyName: string, page: number, ref: any, detailText: string, fillOpacity: number, strokeOpacity: number}>} 延伸圖形狀態（key = `${page}:${name}`） */
+/** @type {Map<string, {keyName: string, pages: number[], ref: any, detailText: string, fillOpacity: number, strokeOpacity: number}>} 延伸圖形狀態（key = PDFRef 字串或 inline fallback key） */
 const detectedExtGStates = new Map();
 /** @type {string[]} 儲存選定要清除的延伸圖形狀態鍵值 */
 const extGStatesToDestroy = [];
@@ -152,10 +152,49 @@ function clearStatusMessages() {
 }
 
 /**
+ * 延遲載入本地託管的 qpdf-wasm 引擎 (vendor/qpdf.js)
+ * 採用傳統非 module `<script>` 動態載入搭配內嵌 WASM，確保在 file:// 離線雙擊開啟時也能零 CORS 正常運作。
+ *
+ * @returns {Promise<any>} 初始化完成的 QPDF WASM 實例
+ */
+async function loadQpdfWasmModule() {
+    if (window._qpdfWasmModule) {
+        return window._qpdfWasmModule;
+    }
+
+    if (!window._qpdfWasmLoadingPromise) {
+        window._qpdfWasmLoadingPromise = (async () => {
+            addStatusMessage('⏳ 首次使用 QPDF 引擎，正在載入本地模組（約 1.7MB）...', 'info');
+            try {
+                if (typeof window.QPDF !== 'function') {
+                    await new Promise((resolve, reject) => {
+                        const script = document.createElement('script');
+                        script.src = 'vendor/qpdf.js';
+                        script.async = true;
+                        script.onload = () => resolve();
+                        script.onerror = () => reject(new Error('無法載入 vendor/qpdf.js'));
+                        document.head.appendChild(script);
+                    });
+                }
+                if (typeof window.QPDF !== 'function') {
+                    throw new Error('vendor/qpdf.js 載入後未註冊全域 QPDF 函式');
+                }
+                window._qpdfWasmModule = await window.QPDF();
+                addStatusMessage('✅ QPDF 引擎載入完成！', 'success');
+                return window._qpdfWasmModule;
+            } catch (loadErr) {
+                window._qpdfWasmLoadingPromise = null;
+                throw new Error(`無法載入 QPDF 引擎: ${loadErr.message}`);
+            }
+        })();
+    }
+
+    return await window._qpdfWasmLoadingPromise;
+}
+
+/**
  * 使用 qpdf-wasm 引擎解密加密的 PDF 文件
  *
- * 此函式採用「延遲載入 (Lazy Load)」策略，僅在遇到有開啟密碼或編輯限制的 PDF 時，
- * 才會從高速 CDN 載入約 1.8MB 的 QPDF WebAssembly 模組，節省初始頁面載入頻寬。
  * 支援所有標準的 PDF 加密演算法（AES-256、AES-128、RC4 等），並能正確修復損壞的 XRef 與 Object Stream。
  *
  * @param {Uint8Array} pdfBytes - 原始加密 PDF 的二進位位元組陣列
@@ -163,20 +202,7 @@ function clearStatusMessages() {
  * @returns {Promise<Uint8Array>} - 解密完成後乾淨的 PDF 二進位位元組陣列
  */
 async function decryptWithQpdfWasm(pdfBytes, password = '') {
-    // 檢查是否為首次執行，若是則動態 import 並初始化 WebAssembly 引擎
-    if (!window._qpdfWasmModule) {
-        addStatusMessage('⏳ 首次使用加密 PDF 解密功能，正在載入 QPDF 引擎（約 1.8MB）...', 'info');
-        try {
-            const { default: QPDF } =
-                await import('https://cdn.jsdelivr.net/npm/qpdf-wasm-esm-embedded@1.1.1/qpdf.mjs');
-            window._qpdfWasmModule = await QPDF();
-            addStatusMessage('✅ QPDF 引擎載入完成！正在解密 PDF...', 'success');
-        } catch (loadErr) {
-            throw new Error(`無法載入 QPDF 引擎: ${loadErr.message}`);
-        }
-    }
-
-    const qpdf = window._qpdfWasmModule;
+    const qpdf = await loadQpdfWasmModule();
 
     // 產生獨立的虛擬檔案路徑，防止併發執行時產生 Race Condition 檔案覆蓋
     const uniqueId = Math.random().toString(36).substring(2, 9);
@@ -215,6 +241,41 @@ async function decryptWithQpdfWasm(pdfBytes, password = '') {
             qpdf.FS.unlink(outputPath);
         } catch (e) {
             console.debug('FS.unlink outputPath 失敗（可忽略）', e);
+        }
+    }
+}
+
+/**
+ * 使用 qpdf-wasm 重寫 PDF 輸出，物理回收已解除參照的孤兒物件並縮小檔案體積。
+ *
+ * @param {Uint8Array} pdfBytes - pdf-lib 輸出的 PDF 位元組陣列
+ * @returns {Promise<Uint8Array>} 經 qpdf 回收孤兒物件後的 PDF 位元組陣列
+ */
+async function rewriteWithQpdfWasm(pdfBytes) {
+    const qpdf = await loadQpdfWasmModule();
+    const uniqueId = Math.random().toString(36).substring(2, 9);
+    const inputPath = `/gc_input_${uniqueId}.pdf`;
+    const outputPath = `/gc_output_${uniqueId}.pdf`;
+
+    qpdf.FS.writeFile(inputPath, pdfBytes);
+
+    try {
+        const exitCode = qpdf.callMain([inputPath, outputPath]);
+        if (exitCode !== 0 && exitCode !== 3) {
+            throw new Error(`QPDF 重寫失敗（exit code: ${exitCode}）`);
+        }
+        const rewrittenBytes = qpdf.FS.readFile(outputPath);
+        return new Uint8Array(rewrittenBytes);
+    } finally {
+        try {
+            qpdf.FS.unlink(inputPath);
+        } catch (e) {
+            console.debug('FS.unlink gc inputPath 失敗（可忽略）', e);
+        }
+        try {
+            qpdf.FS.unlink(outputPath);
+        } catch (e) {
+            console.debug('FS.unlink gc outputPath 失敗（可忽略）', e);
         }
     }
 }

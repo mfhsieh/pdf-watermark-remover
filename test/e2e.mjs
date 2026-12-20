@@ -18,6 +18,7 @@
 import puppeteer from 'puppeteer';
 import path from 'path';
 import fs from 'fs';
+import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import assert from 'assert';
 import { PDFDocument, PDFName, PDFDict, PDFArray, PDFRawStream } from 'pdf-lib';
@@ -162,6 +163,13 @@ if (isClean && args.length === 0) {
     }
     fs.mkdirSync(removedDir, { recursive: true });
     console.log('🧹 測試輸出目錄 (removed) 已清空，結束執行。');
+    process.exit(0);
+}
+
+// 若為 fresh clone（無私人 test/e2e-files/sample1.pdf）且未指定檔案，自動改跑公開合成測試 test/e2e-fixtures.mjs
+if (args.length === 0 && !fs.existsSync(path.resolve(testFilesDir, 'sample1.pdf'))) {
+    console.log('ℹ️ 未偵測到私人樣本 (test/e2e-files/)，自動改執行公開合成測試 Fixtures...');
+    execFileSync(process.execPath, [path.resolve(__dirname, 'e2e-fixtures.mjs')], { stdio: 'inherit' });
     process.exit(0);
 }
 

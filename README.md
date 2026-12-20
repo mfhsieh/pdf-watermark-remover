@@ -20,7 +20,7 @@
 - **「頁面直接內容」關鍵字與雙編碼匹配**：用於比對直接寫入於內容串流中的文字。非 ASCII 字元會自動編譯為 **UTF-16BE** 位元組特徵碼；中文字元則額外產生 **Big5** 位元組特徵碼，大幅提高對台灣舊式系統的命中率。
 - **巨型文字特徵門檻 (字型大小)**：針對「巨型文字區塊 (TextBlocks)」設計。當文字的實際顯示大小大於或等於此數值時，系統即會將其預選。
 - **高透明度特徵門檻**：針對「延伸圖形狀態 (ExtGState)」設計。當物件較透明 (alpha 值較小) 時，系統即會將其預選。
-- **高頻特徵門檻**：針對「表單外部物件 (Form XObject)」與「影像外部物件 (Image XObject)」設計。當同一物件出現頻率較高時，系統即會將其預選。
+- **高頻特徵門檻**：針對「表單外部物件 (Form XObject)」與「影像外部物件 (Image XObject)」設計。當同一物件在各頁**實際繪製**的頻率達此門檻時會標示高頻徽章（總頁數達 4 頁以上自動預選，未滿 4 頁僅標示徽章以避免誤刪信紙 Logo）。
 - **限制**：部分 PDF 在產生或轉存時會對文字進行重新編碼（如轉為字型子集 (Font Subset)、自訂字元對應表 (CMap)，或將文字轉為向量路徑），此情況下字元的位元組特徵與原始輸入不符，關鍵字比對將無法命中。建議善用「預覽」功能確認實際效果。
 
 ### 2. 七種清除策略可分別勾選
@@ -43,7 +43,8 @@
 - **密碼驗證與跨檔案沿用**：若文件設有開啟密碼，會彈窗詢問。驗證成功後的密碼暫存於記憶體（不落地儲存），接續處理密碼相同的檔案時可自動套用。
 
 ### 5. 資安防護與效能優化
-- **純前端架構與 CSP 防護**：檔案不經任何伺服器上傳，100% 於本地端處理。同時導入嚴格的內容安全策略 (CSP) 並全面禁用危險的 DOM 操作。
+- **純前端架構、本地依賴與 CSP 防護**：檔案不經任何伺服器上傳，100% 於本地端處理；所有第三方依賴皆本地託管於 `vendor/`，CSP 徹底移除外部 CDN 來源，並全面禁用危險的 DOM 操作。
+- **徹底清除（孤兒物件物理回收）**：清除後預設透過內建離線 `qpdf-wasm` 重寫輸出檔，物理移除已解除參照的孤兒物件並縮小體積（可手動取消勾選，失敗時自動回退為標準輸出）。
 - **預覽記憶體釋放**：關閉預覽彈窗時立即執行 `URL.revokeObjectURL()`，避免頻繁預覽大型檔案造成記憶體積壓。
 - **輸出檔案體積最佳化**：修改後的頁面內容串流 (Content Stream) 支援自動透過 `pako` 進行 Zlib/Deflate 重新壓縮，大幅減少輸出的 PDF 體積。
 - **DOM 節點快取**：集中快取主要 DOM 節點，減少重複遍歷的效能耗損。
@@ -81,7 +82,7 @@
 | 套件 | 用途 |
 |------|------|
 | [pdf-lib](https://pdf-lib.js.org/) | PDF 底層結構解析與重建 |
-| [qpdf-wasm](https://github.com/nicowillis/qpdf-wasm) | PDF 權限限制解除 |
+| [qpdf-wasm](https://github.com/nicowillis/qpdf-wasm) | PDF 權限限制解除與孤兒物件物理回收 |
 | [text-encoding](https://github.com/inexorabletash/text-encoding) | Big5 字元編解碼支援 |
 | [pako](https://github.com/nodeca/pako) | Zlib/Deflate 內容串流高速壓縮 |
 
@@ -89,9 +90,9 @@
 
 ## 🚀 離線使用
 
-本專案為**純前端靜態網頁工具 (Client-Side Static Tool)**，不依賴後端伺服器；首次使用載入並快取核心程式庫後，即可離線使用：
-- **下載與執行**：您可以直接下載專案提供的壓縮檔（或在終端機執行 `npm run build`，也可直接執行 `./bin/build-zip.sh` 來打包離線版本）。解壓縮後，在任何現代瀏覽器中雙擊打開 `index.html` 即可執行，無需安裝伺服器環境。
-- **離線運作**：首次開啟工具時，請確保有網路連線，以便從 CDN 載入並快取核心程式庫（包含 `pdf-lib`、`text-encoding`、`pako` 以及解密用的 `qpdf-wasm` 引擎）。完成首次載入後，瀏覽器即可使用已快取的程式庫，在無網路環境下處理 PDF；若清除瀏覽器快取或更換瀏覽器，需重新連線載入程式庫。
+本專案為**純前端靜態網頁工具 (Client-Side Static Tool)**，所有核心程式庫（`pdf-lib`、`pako`、`text-encoding`、`qpdf-wasm`）皆已內建託管於 `vendor/` 目錄並隨壓縮檔一併打包：
+- **下載與執行**：直接下載專案提供的壓縮檔（或執行 `npm run build` / `./bin/build-zip.sh` 自行打包），解壓縮後在現代瀏覽器中雙擊打開 `index.html` 即可立即執行，無需伺服器環境。
+- **完全離線運作**：全程不連外、不依賴 CDN 或瀏覽器快取，即使在完全斷網環境下也能完整執行掃描、清除、孤兒物件回收與加密 PDF 解密。
 
 ---
 
@@ -101,11 +102,13 @@
 
 | 指令 | 說明 |
 |------|------|
-| `npm run e2e`  | 執行端到端 (E2E) 測試 (`test/e2e.mjs`)，進行無頭瀏覽器操作與結果驗證。 |
+| `npm run test:unit` | 執行 Node 內建純函式單元測試 (`test/unit.test.mjs`)，驗證遮罩器、詞邊界、巨型文字分析與設定防呆。 |
+| `npm run test:fixtures` | 執行公開合成測試 Fixtures (`test/e2e-fixtures.mjs`，T01–T12)，以 `file://` 離線模式驗證核心清除與孤兒物件回收。 |
+| `npm run e2e`  | 執行端到端 (E2E) 測試 (`test/e2e.mjs`)，進行無頭瀏覽器操作與結果驗證（無私人樣本時自動回退至 `test:fixtures`）。 |
 | `npm run e2e-preview` | 執行預覽測試 (`test/e2e-preview.mjs`)，自動提取所有策略的預覽 PDF 檔，供後續檢查。 |
 | `npm run snap` | 執行視覺快照測試 (`test/snap.mjs`)，輪播各項畫面，確保 UI 行為正常。 |
-| `npm run build` | 執行 `bin/build-zip.sh`，依目前版本號產生發布用 ZIP 壓縮檔。 |
-| `npm run release-build` | 依序執行格式化、lint、E2E 測試、API 文件生成與 ZIP 打包，建立完整且同步的發布成果。 |
+| `npm run build` | 執行 `bin/build-zip.sh`，依目前版本號產生完整離線發布用 ZIP 壓縮檔（含 `vendor/` 與 `LICENSE`）。 |
+| `npm run release-build` | 依序執行格式化、lint、單元測試、Fixtures 測試、E2E 測試、API 文件生成與 ZIP 打包，建立完整且同步的發布成果。 |
 | `npm run docs` | 自動將 `js/` 目錄下的所有原始碼註釋，產生並更新 `doc/API_Reference.md` 文件。 |
 | `npm run lint` | 執行 ESLint 語法檢查，並執行 `bin/lint-all.sh` 進行跨模組全域變數分析，確保程式碼品質。 |
 | `npm run format`| 執行 Prettier，一鍵將所有 HTML/CSS/JS 程式碼自動排版。 |
@@ -155,6 +158,11 @@
 
 ## 📦 Release Notes
 
+- **v2.5.5 (2026-12-20)**
+  - 🛡️ **安全預選與精準清除**：補齊父層 `Pages` 樹 `Resources` 繼承解析；Direct Content 加入單串流頁面不自動預選守衛與詞邊界比對（並移除易誤殺預設鍵名 `wm`、`copy`）；新增 offset-preserving 內容串流遮罩器，改寫時完整保護字面字串、`%` 註解與 inline image，並改以 `BDC`/`BMC`/`EMC` 深度計數移除巢狀 OCG。
+  - ✨ **判定統一與預覽補齊**：掃描／清除／預覽共用 `analyzeTextBlocks`（修正 `cm` 矩陣乘法順序與負 `Tf`）；高頻啟發式改看實際 `Do` 繪製頁數（`< 4` 頁僅標徽章不自動預選）；ExtGState 身分改為 `PDFRef`（支援 inline 字典與間接 `ca`/`CA`）並補齊即時預覽；遞迴掃描與清除加入 `visited` 防護環狀 Form。
+  - 🧹 **物理孤兒物件回收與完整離線化**：所有執行期依賴（`pdf-lib`、`pako`、`text-encoding`、`qpdf-wasm`）收錄至 `vendor/` 並收窄 CSP 移除外部 CDN；新增「徹底清除」選項透過本地 QPDF 回收未參照孤兒物件（預設開啟，失敗自動回退）；補齊 OCG `Order`/`AS`/`Locked`/註解 `/OC`/OCMD/`Pattern`/`Shading` 殘留參照清理。
+  - 🧪 **測試基礎建設與授權**：新增合成測試 Fixtures（T01–T12）、Node 內建 `node --test` 純函式單元測試、GitHub Actions CI 與根目錄 `LICENSE`（CC BY-NC-SA 4.0），移除未使用的 `jest`。
 - **v2.5.4 (2026-08-28)**
   - ✨ **掃描與清除邏輯同步**：同步巨型文字 (TextBlocks) 特徵門檻至全域設定，確保掃描預選與清除邏輯完全一致。
   - 🐛 **Direct Content 誤判修正**：過濾內容串流的 `<< ... >> BDC` 字典，避免內部屬性（如 watermark）造成預選誤判。

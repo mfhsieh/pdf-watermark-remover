@@ -238,7 +238,7 @@
                         </p>
                         <ul>
                             <li>
-                                <strong>七種清除策略與個體勾選</strong>：支援個別偵測與勾選，多數項目支援即時預覽，針對
+                                <strong>七種清除策略與個體勾選</strong>：七種策略皆支援個別偵測、勾選與即時預覽，針對
                                 PDF 底層結構進行清除：
                                 <ul>
                                     <li>
@@ -271,6 +271,10 @@
                             <li>
                                 <strong>預覽功能</strong
                                 >：清除前可點擊預覽圖示查看物件的實際外觀與位置（以紅框標示），降低誤刪的風險。
+                            </li>
+                            <li>
+                                <strong>徹底清除（孤兒物件回收）</strong>：清除後預設透過內建離線 QPDF
+                                引擎重寫輸出檔，物理回收已解除參照的浮水印孤兒物件並縮小檔案體積，兼顧隱私與瘦身。
                             </li>
                             <li>
                                 <strong>權限解鎖與密碼沿用</strong>：無開啟密碼 (User Password) 但限制編輯、複製、列印的
@@ -556,7 +560,8 @@
                             </button>
                         </div>
                         <p class="keywords-hint intro">
-                            當表單或影像的出現頻率<strong>大於或等於</strong>此數值時，會被預選為浮水印。
+                            當表單或影像的<strong>實際繪製頁數比例大於或等於</strong>此數值時，系統會標示高頻徽章（總頁數達 4 頁以上時自動預選，未滿
+                            4 頁僅標示徽章以避免誤刪 Logo）。
                         </p>
 
                         <div class="slider-control-group">
@@ -818,7 +823,9 @@
                         class="badge badge-success"
                         >保留</strong
                     >）：<br />
-                    <small class="modal-list-hint">💡 註：此項為屬性狀態而非實體物件，因此不提供預覽。</small>
+                    <small class="modal-list-hint"
+                        >💡 註：此項無單一特定位置，預覽以移除該半透明設定後的效果呈現。</small
+                    >
                 </p>
 
                 <div id="extGStateListContainer" class="modal-list-container">

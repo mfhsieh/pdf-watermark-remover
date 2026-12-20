@@ -229,6 +229,7 @@ class WatermarkStrategyModal {
                 'annotItem',
                 'ocgItem',
                 'textBlocksItem',
+                'extGStateItem',
             ];
             const supportPreview = previewTypes.includes(this.checkboxName);
 
@@ -345,7 +346,8 @@ new WatermarkStrategyModal({
     getSuspectState: (key, entry) => isSuspectFormXObject(entry, entry.rawStr),
     getSortCompare: () => 0, // 無特定排序需求
     renderLabel: (labelEl, key, entry) => {
-        const pageLabel = ` (第 ${entry.pages.join(', ')} 頁)`;
+        const drawn = entry.drawnPages && entry.drawnPages.length > 0 ? entry.drawnPages : null;
+        const pageLabel = drawn ? ` (第 ${drawn.join(', ')} 頁)` : ' (未繪製，僅存在於資源中)';
         const displayName = entry.keyName.startsWith('/') ? entry.keyName : `/${entry.keyName}`;
 
         const textSpan = document.createElement('span');
@@ -384,7 +386,8 @@ new WatermarkStrategyModal({
     },
     renderLabel: (labelEl, key, entry) => {
         const displayName = entry.keyName.startsWith('/') ? entry.keyName : `/${entry.keyName}`;
-        const pageLabel = entry.pages && entry.pages.length > 0 ? ` (第 ${entry.pages.join(', ')} 頁)` : '';
+        const drawn = entry.drawnPages && entry.drawnPages.length > 0 ? entry.drawnPages : null;
+        const pageLabel = drawn ? ` (第 ${drawn.join(', ')} 頁)` : ' (未繪製，僅存在於資源中)';
 
         const textSpan = document.createElement('span');
         textSpan.appendChild(
@@ -459,7 +462,15 @@ new WatermarkStrategyModal({
     getSortCompare: (a, b) => a[1].page - b[1].page,
     renderLabel: (labelEl, key, entry) => {
         const labelText = `第 ${entry.page} 頁`;
-        labelEl.appendChild(document.createTextNode(labelText));
+        const textSpan = document.createElement('span');
+        textSpan.appendChild(document.createTextNode(labelText));
+        if (entry.keywordMatched && entry.streamCount === 1) {
+            const warn = document.createElement('span');
+            warn.className = 'warning-badge';
+            warn.textContent = ' [整頁內容串流，刪除將清空本頁]';
+            textSpan.appendChild(warn);
+        }
+        labelEl.appendChild(textSpan);
     },
     applyMsgTemplate: (len) => `已成功套用「頁面直接內容」清理設定！共選定清理 ${len} 個「頁面直接內容」實例。`,
     resetMsg: '已將當前檔案中的「頁面直接內容」清理選項回復為預設值（預設勾選疑似浮水印的內容串流，其餘安全保留）。',
@@ -529,11 +540,15 @@ new WatermarkStrategyModal({
     getDetectedMap: () => detectedExtGStates,
     getDestroyList: () => extGStatesToDestroy,
     getSuspectState: (key, entry) => isSuspectExtGState(entry),
-    getSortCompare: (a, b) =>
-        a[1].page !== b[1].page ? a[1].page - b[1].page : a[1].keyName.localeCompare(b[1].keyName),
+    getSortCompare: (a, b) => {
+        const pageA = a[1].pages && a[1].pages.length > 0 ? a[1].pages[0] : 0;
+        const pageB = b[1].pages && b[1].pages.length > 0 ? b[1].pages[0] : 0;
+        return pageA !== pageB ? pageA - pageB : a[1].keyName.localeCompare(b[1].keyName);
+    },
     renderLabel: (labelEl, key, entry) => {
         const displayName = entry.keyName.startsWith('/') ? entry.keyName : `/${entry.keyName}`;
-        labelEl.appendChild(document.createTextNode(`${displayName} (${entry.detailText}) (第 ${entry.page} 頁)`));
+        const pageLabel = entry.pages && entry.pages.length > 0 ? ` (第 ${entry.pages.join(', ')} 頁)` : '';
+        labelEl.appendChild(document.createTextNode(`${displayName} (${entry.detailText})${pageLabel}`));
     },
     applyMsgTemplate: (len) => `已成功套用「延伸圖形狀態」清理設定！共選定清理 ${len} 個「延伸圖形狀態」實例。`,
     resetMsg: '已將當前檔案中的「延伸圖形狀態」清理選項回復為預設值（自動勾選疑似浮水印的延伸狀態，其餘安全保留）。',
@@ -751,12 +766,16 @@ async function openObjectPreview(strategyType, key, entry) {
 
         const previewHandlers = {
             formXObjectItem: async () => {
-                objectPreviewTitle.innerHTML = `🔍 表單外部物件預覽：/${escapeHTML(entry.keyName.replace(/^\//, ''))} (第 ${entry.pages[0]} 頁)`;
-                return await generateFormXObjectPreviewUrl(entry.keyName, entry.pages[0] - 1);
+                const targetPage =
+                    entry.drawnPages && entry.drawnPages.length > 0 ? entry.drawnPages[0] : entry.pages[0];
+                objectPreviewTitle.innerHTML = `🔍 表單外部物件預覽：/${escapeHTML(entry.keyName.replace(/^\//, ''))} (第 ${targetPage} 頁)`;
+                return await generateFormXObjectPreviewUrl(entry.keyName, targetPage - 1);
             },
             imageXObjectItem: async () => {
-                objectPreviewTitle.innerHTML = `🔍 影像外部物件預覽：/${escapeHTML(entry.keyName.replace(/^\//, ''))} (第 ${entry.pages[0]} 頁)`;
-                return await generateImageXObjectPreviewUrl(entry.keyName, entry.rawStream, entry.pages[0] - 1);
+                const targetPage =
+                    entry.drawnPages && entry.drawnPages.length > 0 ? entry.drawnPages[0] : entry.pages[0];
+                objectPreviewTitle.innerHTML = `🔍 影像外部物件預覽：/${escapeHTML(entry.keyName.replace(/^\//, ''))} (第 ${targetPage} 頁)`;
+                return await generateImageXObjectPreviewUrl(entry.keyName, entry.rawStream, targetPage - 1);
             },
             directContentItem: async () => {
                 objectPreviewTitle.innerHTML = `🔍 頁面直接內容預覽：串流 (第 ${entry.page} 頁)`;
@@ -773,6 +792,11 @@ async function openObjectPreview(strategyType, key, entry) {
             textBlocksItem: async () => {
                 objectPreviewTitle.innerHTML = `🔍 巨型文字區塊<strong class="preview-effect-badge">移除效果</strong>預覽：第 ${entry.page} 頁`;
                 return await generateTextBlocksPreviewUrl(entry.page - 1);
+            },
+            extGStateItem: async () => {
+                const displayName = escapeHTML(entry.keyName.replace(/^\//, ''));
+                objectPreviewTitle.innerHTML = `🔍 延伸圖形狀態<strong class="preview-effect-badge">移除半透明設定效果</strong>預覽：/${displayName} (全份文件)`;
+                return await generateExtGStatePreviewUrl(key);
             },
         };
 

@@ -15,8 +15,6 @@ const DEFAULT_KEY_KEYWORDS = [
     'internal',
     'authorized',
     'evaluation',
-    'wm',
-    'copy',
     'trial',
     'demo',
 ];
@@ -106,6 +104,33 @@ function buildFinalContentKeywords() {
     FINAL_CONTENT_KEYWORDS = Array.from(new Set(rawKeywords));
 }
 
+/**
+ * 將數值限制在指定區間內，若非有效數字則回退至預設值
+ * @param {*} value - 輸入值
+ * @param {number} min - 最小值
+ * @param {number} max - 最大值
+ * @param {number} fallback - 預設值
+ * @returns {number} 合法化後的數值
+ */
+function clampConfigNumber(value, min, max, fallback) {
+    const num = typeof value === 'number' ? value : parseFloat(value);
+    if (!Number.isFinite(num)) return fallback;
+    return Math.min(max, Math.max(min, num));
+}
+
+/**
+ * 驗證並淨化關鍵字陣列：確保為非空字串陣列，型別不符時回退預設值
+ * @param {*} arr - 待驗證的陣列
+ * @param {string[]} fallback - 預設陣列
+ * @returns {string[]} 淨化後的字串陣列
+ */
+function sanitizeKeywordArray(arr, fallback) {
+    if (!Array.isArray(arr) || !arr.every((item) => typeof item === 'string')) {
+        return [...fallback];
+    }
+    return arr.map((s) => s.trim()).filter((s) => s.length > 0);
+}
+
 // ==========================================
 // 關鍵字設定存取邏輯
 // ==========================================
@@ -123,19 +148,19 @@ function loadGlobalKeywords() {
 
         const parsedKeys = savedKeys ? JSON.parse(savedKeys) : null;
         const parsedContents = savedContents ? JSON.parse(savedContents) : null;
-        WATERMARK_KEY_KEYWORDS = Array.isArray(parsedKeys) ? parsedKeys : [...DEFAULT_KEY_KEYWORDS];
-        WATERMARK_CONTENT_KEYWORDS = Array.isArray(parsedContents) ? parsedContents : [...DEFAULT_CONTENT_KEYWORDS];
+        WATERMARK_KEY_KEYWORDS = sanitizeKeywordArray(parsedKeys, DEFAULT_KEY_KEYWORDS);
+        WATERMARK_CONTENT_KEYWORDS = sanitizeKeywordArray(parsedContents, DEFAULT_CONTENT_KEYWORDS);
         TRANSPARENCY_THRESHOLD =
-            savedThreshold !== null && !isNaN(parseFloat(savedThreshold))
-                ? parseFloat(savedThreshold)
+            savedThreshold !== null
+                ? clampConfigNumber(savedThreshold, 0, 1, DEFAULT_TRANSPARENCY_THRESHOLD)
                 : DEFAULT_TRANSPARENCY_THRESHOLD;
         HEURISTIC_THRESHOLD =
-            savedHeuristicThreshold !== null && !isNaN(parseFloat(savedHeuristicThreshold))
-                ? parseFloat(savedHeuristicThreshold)
+            savedHeuristicThreshold !== null
+                ? clampConfigNumber(savedHeuristicThreshold, 0, 1, DEFAULT_HEURISTIC_THRESHOLD)
                 : DEFAULT_HEURISTIC_THRESHOLD;
         LARGE_TEXT_SIZE_THRESHOLD =
-            savedLargeTextSizeThreshold !== null && !isNaN(parseFloat(savedLargeTextSizeThreshold))
-                ? parseFloat(savedLargeTextSizeThreshold)
+            savedLargeTextSizeThreshold !== null
+                ? clampConfigNumber(savedLargeTextSizeThreshold, 1, Infinity, DEFAULT_LARGE_TEXT_SIZE_THRESHOLD)
                 : DEFAULT_LARGE_TEXT_SIZE_THRESHOLD;
     } catch {
         WATERMARK_KEY_KEYWORDS = [...DEFAULT_KEY_KEYWORDS];
@@ -163,14 +188,19 @@ function saveGlobalKeywords(
     heuristicThreshold = DEFAULT_HEURISTIC_THRESHOLD,
     largeTextSizeThreshold = DEFAULT_LARGE_TEXT_SIZE_THRESHOLD
 ) {
-    WATERMARK_KEY_KEYWORDS = keysArray;
-    WATERMARK_CONTENT_KEYWORDS = contentsArray;
-    TRANSPARENCY_THRESHOLD = threshold;
-    HEURISTIC_THRESHOLD = heuristicThreshold;
-    LARGE_TEXT_SIZE_THRESHOLD = largeTextSizeThreshold;
+    WATERMARK_KEY_KEYWORDS = sanitizeKeywordArray(keysArray, DEFAULT_KEY_KEYWORDS);
+    WATERMARK_CONTENT_KEYWORDS = sanitizeKeywordArray(contentsArray, DEFAULT_CONTENT_KEYWORDS);
+    TRANSPARENCY_THRESHOLD = clampConfigNumber(threshold, 0, 1, DEFAULT_TRANSPARENCY_THRESHOLD);
+    HEURISTIC_THRESHOLD = clampConfigNumber(heuristicThreshold, 0, 1, DEFAULT_HEURISTIC_THRESHOLD);
+    LARGE_TEXT_SIZE_THRESHOLD = clampConfigNumber(
+        largeTextSizeThreshold,
+        1,
+        Infinity,
+        DEFAULT_LARGE_TEXT_SIZE_THRESHOLD
+    );
 
-    localStorage.setItem('WATERMARK_KEY_KEYWORDS', JSON.stringify(keysArray));
-    localStorage.setItem('WATERMARK_CONTENT_KEYWORDS', JSON.stringify(contentsArray));
+    localStorage.setItem('WATERMARK_KEY_KEYWORDS', JSON.stringify(WATERMARK_KEY_KEYWORDS));
+    localStorage.setItem('WATERMARK_CONTENT_KEYWORDS', JSON.stringify(WATERMARK_CONTENT_KEYWORDS));
     localStorage.setItem('TRANSPARENCY_THRESHOLD', TRANSPARENCY_THRESHOLD.toString());
     localStorage.setItem('HEURISTIC_THRESHOLD', HEURISTIC_THRESHOLD.toString());
     localStorage.setItem('LARGE_TEXT_SIZE_THRESHOLD', LARGE_TEXT_SIZE_THRESHOLD.toString());

@@ -381,8 +381,16 @@ a:focus-visible {
     box-shadow: 0 0 0 4px rgba(var(--primary-rgb), 0.2);
 }
 
-/* 高頻偵測標籤 */
-.heuristic-badge {
+/* 高頻偵測標籤與警告標籤 */
+.heuristic-badge,
+.warning-badge {
     color: var(--danger);
     font-weight: 700;
+}
+
+/* 進階選項列（與上方偵測策略以細線區隔） */
+.option-row-divider {
+    margin-top: 8px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--border);
 }

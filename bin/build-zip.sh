@@ -38,8 +38,8 @@ fi
 
 echo "開始打包檔案至 $OUTPUT_PATH ..."
 
-# 定義要打包的檔案與資料夾（加入 doc 目錄）
-FILES_TO_ZIP=("index.html" "README.md" "css/" "js/" "doc/")
+# 定義要打包的檔案與資料夾（含 vendor 與 LICENSE，支援完整離線使用）
+FILES_TO_ZIP=("index.html" "README.md" "LICENSE" "css/" "js/" "vendor/" "doc/")
 
 # 將指定的檔案與目錄打包進 zip 檔
 if command -v zip &> /dev/null; then

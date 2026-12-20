@@ -157,7 +157,27 @@ processButton.addEventListener('click', async () => {
 
         // 5. 將重構後的 PDF 文件儲存回二進位陣列 (Uint8Array)
         addStatusMessage('正在封裝儲存 PDF 結構，產生無損 PDF 位元組串流...', 'info');
-        const bytes = await pdfDoc.save();
+        let bytes = await pdfDoc.save();
+
+        // 5.5 若有實際清除物件且啟用「徹底清除」，使用本地 qpdf-wasm 回收未參照的孤兒物件（失敗時自動回退至 pdf-lib 輸出）
+        const deepCleanChk = document.getElementById('deepCleanOrphans');
+        if (result.modifiedObjects > 0 && deepCleanChk && deepCleanChk.checked) {
+            try {
+                addStatusMessage('🧹 正在執行徹底清除（回收已刪除的孤兒物件）...', 'info');
+                const beforeSize = bytes.length;
+                bytes = await rewriteWithQpdfWasm(bytes);
+                addStatusMessage(
+                    `✅ 孤兒物件回收完成（${formatBytes(beforeSize)} → ${formatBytes(bytes.length)}）。`,
+                    'success'
+                );
+            } catch (gcErr) {
+                console.warn('QPDF 孤兒物件回收失敗，已自動回退至 pdf-lib 輸出', gcErr);
+                addStatusMessage(
+                    `⚠️ 徹底清除失敗（${gcErr.message}），已自動回退為標準清除結果（浮水印仍已隱藏）。`,
+                    'error'
+                );
+            }
+        }
 
         // 6. 將 Uint8Array 封裝成 Blob 並提供瀏覽器下載/預覽
         const blob = new Blob([bytes], { type: 'application/pdf' });

@@ -16,7 +16,256 @@ const {
     PDFRawStream, // 代表 PDF 的二進位原始串流（Raw Stream，如內容串流、圖片資料）
     PDFString, // 代表 PDF 的常規字串實體
     PDFHexString, // 代表 PDF 的十六進制編碼字串
+    PDFRef, // 代表 PDF 的間接參照物件
 } = PDFLib;
+
+/**
+ * 判斷字元是否為 PDF 空白字元 (ISO 32000-1 Table 1)
+ * @param {string} ch - 單一字元
+ * @returns {boolean}
+ */
+function isPdfWhitespace(ch) {
+    return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\0';
+}
+
+/**
+ * 判斷字元是否為 PDF 分隔符或空白字元
+ * @param {string|undefined} ch - 單一字元（或字串邊界 undefined）
+ * @returns {boolean}
+ */
+function isPdfDelimiterOrSpace(ch) {
+    if (ch === undefined) return true;
+    return (
+        isPdfWhitespace(ch) ||
+        ch === '(' ||
+        ch === ')' ||
+        ch === '<' ||
+        ch === '>' ||
+        ch === '[' ||
+        ch === ']' ||
+        ch === '{' ||
+        ch === '}' ||
+        ch === '/' ||
+        ch === '%'
+    );
+}
+
+/**
+ * 檢查 text[biStart] 是否為獨立的 inline image 起始算符 BI，若是則找出對應 EI 的結束偏移。
+ * @param {string} text - 內容串流文字
+ * @param {number} biStart - 起始索引
+ * @returns {number} 若為合法 inline image 區段，回傳結束索引（不含）；否則回傳 -1
+ */
+function findInlineImageEnd(text, biStart) {
+    const len = text.length;
+    if (
+        text[biStart] !== 'B' ||
+        biStart + 1 >= len ||
+        text[biStart + 1] !== 'I' ||
+        !isPdfDelimiterOrSpace(text[biStart - 1]) ||
+        !isPdfDelimiterOrSpace(text[biStart + 2])
+    ) {
+        return -1;
+    }
+
+    let j = biStart + 2;
+    let idEnd = -1;
+    while (j < len) {
+        if (text[j] === '%') {
+            while (j < len && text[j] !== '\n' && text[j] !== '\r') j++;
+            continue;
+        }
+        if (
+            text[j] === 'I' &&
+            j + 1 < len &&
+            text[j + 1] === 'D' &&
+            isPdfDelimiterOrSpace(text[j - 1]) &&
+            isPdfDelimiterOrSpace(text[j + 2])
+        ) {
+            idEnd = j + 2;
+            break;
+        }
+        j++;
+    }
+    if (idEnd === -1) return -1;
+
+    // ID 後跳過一個空白（若為 \r\n 視為單一換行）
+    let k = idEnd;
+    if (k < len && text[k] === '\r' && text[k + 1] === '\n') {
+        k += 2;
+    } else if (k < len && isPdfWhitespace(text[k])) {
+        k += 1;
+    }
+
+    // 尋找前面為空白、後面為分隔符/空白的 EI token
+    while (k < len) {
+        if (
+            text[k] === 'E' &&
+            k + 1 < len &&
+            text[k + 1] === 'I' &&
+            isPdfWhitespace(text[k - 1]) &&
+            isPdfDelimiterOrSpace(text[k + 2])
+        ) {
+            return k + 2;
+        }
+        k++;
+    }
+    return len;
+}
+
+/**
+ * Offset-preserving PDF Content Stream 遮罩器。
+ * 將字面字串 (...) 內部、十六進位字串 <...> 內部、% 註解與 Inline Image (BI ... ID ... EI)
+ * 以等長空白取代，確保回傳字串與原文長度與索引偏移完全一致。
+ *
+ * 保留外層 (...) 與 <...> 界定符，讓文字繪製指令 (Tj/TJ/'/") 在遮罩後仍可準確定位區間，
+ * 同時完全隔絕字串內部的 (/Fm0 Do)、(Q)、(BT)、跳脫括號、字面 ] 等干擾。
+ *
+ * @param {string} text - 原始 PDF 內容串流文字
+ * @returns {string} 與原文等長的遮罩後文字
+ */
+function maskContentStream(text) {
+    if (!text) return '';
+    const len = text.length;
+    const out = new Array(len);
+    let i = 0;
+
+    while (i < len) {
+        const ch = text[i];
+
+        // 1. PDF 註解：% 到換行（保留換行字元）
+        if (ch === '%') {
+            while (i < len && text[i] !== '\n' && text[i] !== '\r') {
+                out[i] = ' ';
+                i++;
+            }
+            continue;
+        }
+
+        // 2. 字面字串 (...)：保留最外層括號，內部（含跳脫與巢狀括號）全遮罩為空白
+        if (ch === '(') {
+            out[i] = '(';
+            i++;
+            let depth = 1;
+            while (i < len && depth > 0) {
+                const c = text[i];
+                if (c === '\\') {
+                    out[i] = ' ';
+                    i++;
+                    if (i < len) {
+                        out[i] = ' ';
+                        i++;
+                    }
+                    continue;
+                }
+                if (c === '(') {
+                    depth++;
+                    out[i] = ' ';
+                    i++;
+                } else if (c === ')') {
+                    depth--;
+                    out[i] = depth === 0 ? ')' : ' ';
+                    i++;
+                } else {
+                    out[i] = ' ';
+                    i++;
+                }
+            }
+            continue;
+        }
+
+        // 3. 十六進位字串 <...>（排除字典 <<...>>）
+        if (ch === '<') {
+            if (i + 1 < len && text[i + 1] === '<') {
+                out[i] = '<';
+                out[i + 1] = '<';
+                i += 2;
+                continue;
+            }
+            out[i] = '<';
+            i++;
+            while (i < len && text[i] !== '>') {
+                out[i] = ' ';
+                i++;
+            }
+            if (i < len && text[i] === '>') {
+                out[i] = '>';
+                i++;
+            }
+            continue;
+        }
+
+        // 4. Inline Image: BI ... ID <binary> EI（共用邊界解析）
+        const inlineEnd = findInlineImageEnd(text, i);
+        if (inlineEnd !== -1) {
+            for (let p = i; p < inlineEnd; p++) {
+                out[p] = ' ';
+            }
+            i = inlineEnd;
+            continue;
+        }
+
+        out[i] = ch;
+        i++;
+    }
+
+    return out.join('');
+}
+
+/**
+ * 從原始串流文字中剔除 Inline Image (BI ... ID ... EI) 區段，供關鍵字比對前呼叫。
+ * 會正確跳過字面字串 (...) 與 % 註解，避免正文內的 BI / ID / EI 單字誤觸發切除。
+ * @param {string} text - 原始串流文字
+ * @returns {string} 移除 inline image 後的文字
+ */
+function stripInlineImages(text) {
+    if (!text || !text.includes('BI')) return text;
+    const len = text.length;
+    const chunks = [];
+    let segStart = 0;
+    let i = 0;
+
+    while (i < len) {
+        const ch = text[i];
+
+        // 跳過 PDF 註解
+        if (ch === '%') {
+            while (i < len && text[i] !== '\n' && text[i] !== '\r') i++;
+            continue;
+        }
+
+        // 跳過字面字串 (...)，保留完整內容不誤切
+        if (ch === '(') {
+            i++;
+            let depth = 1;
+            while (i < len && depth > 0) {
+                if (text[i] === '\\') {
+                    i += 2;
+                    continue;
+                }
+                if (text[i] === '(') depth++;
+                else if (text[i] === ')') depth--;
+                i++;
+            }
+            continue;
+        }
+
+        // 偵測真實的 Inline Image 區段並切除
+        const inlineEnd = findInlineImageEnd(text, i);
+        if (inlineEnd !== -1) {
+            chunks.push(text.substring(segStart, i), ' ');
+            i = inlineEnd;
+            segStart = i;
+            continue;
+        }
+
+        i++;
+    }
+
+    if (segStart === 0) return text;
+    chunks.push(text.substring(segStart));
+    return chunks.join('');
+}
 
 /**
  * 將使用者輸入字串進行 HTML 跳脫，防止 XSS (Cross-Site Scripting) 攻擊
@@ -47,35 +296,39 @@ function escapeRegex(str) {
 function isSuspectKeyName(text) {
     if (!text) return false;
     const lower = text.toLowerCase();
-    return WATERMARK_KEY_KEYWORDS.some((kw) => lower.includes(kw.toLowerCase()));
+    return WATERMARK_KEY_KEYWORDS.some((kw) => {
+        if (!kw) return false;
+        return lower.includes(kw.toLowerCase());
+    });
 }
 
 /**
  * 判定實際內容文字流中是否含有疑似浮水印的特徵
  *
  * 注意：FINAL_CONTENT_KEYWORDS 同時包含：
- *   1. 可讀的英文/中文字串（toLowerCase 比對）
+ *   1. 可讀的英文/中文字串（純 ASCII 使用詞邊界不區分大小寫比對，避免誤殺子字串）
  *   2. UTF-16BE Latin1 / Big5 的二進位特徵碼（不可 toLowerCase，否則會破壞位元組值）
- * 因此必須對兩類分別比對：英文全小寫比對，二進位直接對原始 text 比對。
+ * 因此必須對兩類分別比對：英文詞邊界比對，非 ASCII／二進位直接對原始 text 精確比對。
  *
- * 特別注意：Tagged PDF 的 BDC 算符會在 Content Stream 中嵌入結構性屬性字典，例如：
- *   /Artifact <</Subtype /Watermark /Type /Pagination >>BDC
- * 此為 PDF 規範的結構標記（非可見文字），必須在比對前剝除，避免誤判。
+ * 比對前會先剔除 Inline Image (BI...ID...EI) 與 Tagged PDF 的 BDC 屬性字典。
  *
  * @param {string} text - 內容串流文字（以 Latin1 解碼的二進位字串）
  * @returns {boolean} 若包含浮水印特徵則回傳 true，否則回傳 false
  */
 function isSuspectContentText(text) {
     if (!text) return false;
-    const expandedText = decodeHexStringsInText(text);
+    const withoutInlineImages = stripInlineImages(text);
+    const expandedText = decodeHexStringsInText(withoutInlineImages);
     // 剝除 BDC 算符前的屬性字典（Tagged PDF 結構標記，如 /Artifact <</Subtype /Watermark>>BDC）
-    // 這類標記是 PDF 規範內部結構，不是使用者可見的內容文字，不應參與關鍵字比對
     const strippedText = expandedText.replace(/<<[^<>]*>>\s*(?=BDC)/g, '');
     const lower = strippedText.toLowerCase();
     return FINAL_CONTENT_KEYWORDS.some((kw) => {
-        // 若為純 ASCII（如英文關鍵字），轉小寫進行不區分大小寫的寬鬆比對
+        if (!kw) return false;
+        // 若為純 ASCII（如英文關鍵字），轉小寫並以非英文字母邊界比對，避免 internal 誤殺 international
         if (/^[\x00-\x7F]*$/.test(kw)) {
-            return lower.includes(kw.toLowerCase());
+            const kwLower = kw.toLowerCase();
+            const boundaryRegex = new RegExp('(?<![a-z])' + escapeRegex(kwLower) + '(?![a-z])');
+            return boundaryRegex.test(lower);
         }
         // 非 ASCII（包含中文原字串、或二進位特徵位元組），進行嚴格精確比對
         // 避免 toLowerCase() 破壞二進位特徵值
@@ -91,7 +344,7 @@ function isSuspectContentText(text) {
  */
 function isSuspectFormXObject(entry, rawStr = '') {
     if (!entry) return false;
-    if (entry.isHeuristic) return true;
+    if (entry.isHeuristicAutoSelect) return true;
     if (isSuspectKeyName(entry.keyName)) return true;
     if (rawStr && isSuspectContentText(rawStr)) return true;
     return false;
@@ -104,7 +357,7 @@ function isSuspectFormXObject(entry, rawStr = '') {
  */
 function isSuspectImageXObject(entry) {
     if (!entry) return false;
-    if (entry.isHeuristic) return true;
+    if (entry.isHeuristicAutoSelect) return true;
     return isSuspectKeyName(entry.keyName);
 }
 
@@ -120,36 +373,158 @@ function isSuspectAnnotation(entry) {
 
 /**
  * 策略 4: 頁面直接內容 (Direct Content) 判定
+ * 單串流頁面刪除整個 Contents 會清空整頁正文，因此僅在多串流頁面自動預選；
+ * 單串流命中時仍會記錄於 entry.keywordMatched 並在 UI 顯示警告徽章。
  * @param {Object} entry - 頁面直接內容偵測 Entry
- * @returns {boolean} 是否為疑似浮水印
+ * @returns {boolean} 是否應自動預選為疑似浮水印
  */
 function isSuspectDirectContent(entry) {
     if (!entry) return false;
-    return isSuspectContentText(entry.rawText);
+    const matched = entry.keywordMatched !== undefined ? entry.keywordMatched : isSuspectContentText(entry.rawText);
+    if (!matched) return false;
+    const streamCount = entry.streamCount !== undefined ? entry.streamCount : 2;
+    return streamCount > 1;
+}
+
+/**
+ * 共用巨型文字區塊分析函式（掃描、清除、預覽三處共用同一判定邏輯）。
+ * 先透過 maskContentStream 遮罩字面字串／hex／註解／inline image，再追蹤 q/Q/cm 與 BT/ET/Tm/Tf，
+ * 精確計算每段文字繪製指令的實際顯示大小 (|Tf| × Trm 垂直縮放)。
+ *
+ * @param {string} rawStr - 原始 PDF 內容串流文字
+ * @param {number} [threshold=LARGE_TEXT_SIZE_THRESHOLD] - 巨型文字門檻值
+ * @returns {{maxEffectiveSize: number, hits: Array<{start: number, end: number, effectiveSize: number}>}}
+ */
+function analyzeTextBlocks(rawStr, threshold = LARGE_TEXT_SIZE_THRESHOLD) {
+    const result = { maxEffectiveSize: 0, hits: [] };
+    if (!rawStr) return result;
+
+    const masked = maskContentStream(rawStr);
+    let currentCm = [1, 0, 0, 1, 0, 0];
+    const cmStack = [];
+
+    const numPat = '[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?';
+    const gsRegex = new RegExp(
+        `(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+cm\\b|\\bq\\b|\\bQ\\b|\\bBT\\b|\\bET\\b`,
+        'g'
+    );
+
+    const blocks = [];
+    let match;
+    let inBT = false;
+    let btStart = -1;
+    let activeCm = [...currentCm];
+
+    while ((match = gsRegex.exec(masked)) !== null) {
+        const token = match[0];
+        if (token === 'q') {
+            cmStack.push([...currentCm]);
+        } else if (token === 'Q') {
+            if (cmStack.length > 0) currentCm = cmStack.pop();
+        } else if (token.endsWith('cm')) {
+            const a1 = currentCm[0],
+                b1 = currentCm[1],
+                c1 = currentCm[2],
+                d1 = currentCm[3],
+                e1 = currentCm[4],
+                f1 = currentCm[5];
+            const a2 = parseFloat(match[1]),
+                b2 = parseFloat(match[2]),
+                c2 = parseFloat(match[3]),
+                d2 = parseFloat(match[4]),
+                e2 = parseFloat(match[5]),
+                f2 = parseFloat(match[6]);
+            // PDF 規範 (ISO 32000-1 §8.3.3)：CTM_new = M_operand * CTM_current (row-vector)
+            currentCm = [
+                a2 * a1 + b2 * c1,
+                a2 * b1 + b2 * d1,
+                c2 * a1 + d2 * c1,
+                c2 * b1 + d2 * d1,
+                e2 * a1 + f2 * c1 + e1,
+                e2 * b1 + f2 * d1 + f1,
+            ];
+        } else if (token === 'BT') {
+            inBT = true;
+            btStart = match.index;
+            activeCm = [...currentCm];
+        } else if (token === 'ET') {
+            if (inBT) {
+                blocks.push({ start: btStart, end: match.index + 2, cm: activeCm });
+                inBT = false;
+            }
+        }
+    }
+
+    // 由於 masked 已經將字串與 hex 內部遮罩成空白，(...) / <...> / [...] 均不會被內部特殊字元誤截
+    const blockOpRegex = new RegExp(
+        `(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+(${numPat})\\s+Tm\\b` +
+            `|\\/([^\\s/<>\\[\\]()]+)\\s+(${numPat})\\s+Tf\\b` +
+            `|\\([^)]*\\)\\s*(?:Tj\\b|')` +
+            `|<[^>]*>\\s*(?:Tj\\b|')` +
+            `|\\[[^\\]]*\\]\\s*TJ\\b` +
+            `|${numPat}\\s+${numPat}\\s+(?:\\([^)]*\\)|<[^>]*>)\\s*"`,
+        'g'
+    );
+
+    for (const block of blocks) {
+        const maskedBlock = masked.substring(block.start, block.end);
+        let currentTm = [1, 0, 0, 1, 0, 0];
+        let currentTf = 0;
+
+        blockOpRegex.lastIndex = 0;
+        let opMatch;
+        while ((opMatch = blockOpRegex.exec(maskedBlock)) !== null) {
+            const m = opMatch[0];
+            if (m.endsWith('Tm')) {
+                currentTm = [
+                    parseFloat(opMatch[1]),
+                    parseFloat(opMatch[2]),
+                    parseFloat(opMatch[3]),
+                    parseFloat(opMatch[4]),
+                    parseFloat(opMatch[5]),
+                    parseFloat(opMatch[6]),
+                ];
+            } else if (m.endsWith('Tf')) {
+                currentTf = parseFloat(opMatch[8]);
+            } else {
+                // 計算 Trm = Tm * cm 的垂直縮放比例
+                const a1 = block.cm[0],
+                    b1 = block.cm[1],
+                    c1 = block.cm[2],
+                    d1 = block.cm[3];
+                const c2 = currentTm[2],
+                    d2 = currentTm[3];
+
+                const trmC = c2 * a1 + d2 * c1;
+                const trmD = c2 * b1 + d2 * d1;
+                const verticalScale = Math.hypot(trmC, trmD);
+                const effectiveSize = Math.abs(currentTf) * verticalScale;
+
+                if (effectiveSize > result.maxEffectiveSize) {
+                    result.maxEffectiveSize = effectiveSize;
+                }
+                if (effectiveSize >= threshold) {
+                    result.hits.push({
+                        start: block.start + opMatch.index,
+                        end: block.start + opMatch.index + m.length,
+                        effectiveSize,
+                    });
+                }
+            }
+        }
+    }
+
+    return result;
 }
 
 /**
  * 策略 5: 巨型文字區塊 (TextBlocks) 判定
- * 掃描原始 PDF 內容字串，尋找 BT...ET 區塊中，字型設定超過門檻值 (LARGE_TEXT_SIZE_THRESHOLD) 的文字。
- * 例如： /F1 100 Tf
+ * 與清除端共用 analyzeTextBlocks，確保掃描、清除、預覽三處判定完全一致。
  * @param {string} rawStr - 原始內容字串
  * @returns {boolean} 是否包含巨型文字區塊
  */
 function isSuspectTextBlock(rawStr) {
-    if (!rawStr) return false;
-    const btBlocks = rawStr.match(/BT[\s\S]*?ET/g);
-    if (!btBlocks) return false;
-
-    for (const block of btBlocks) {
-        // 尋找 Tf 指令前面的數字，例如 "100 Tf" 或 "120.5 Tf"
-        const tfMatch = block.match(/([0-9.]+)\s+Tf\b/);
-        if (tfMatch) {
-            const fontSize = parseFloat(tfMatch[1]);
-            // 使用 config.js 中全域定義的巨型文字門檻值（預設 72），與使用者設定保持一致
-            if (fontSize >= LARGE_TEXT_SIZE_THRESHOLD) return true;
-        }
-    }
-    return false;
+    return analyzeTextBlocks(rawStr).hits.length > 0;
 }
 
 /**
