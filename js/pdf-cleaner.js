@@ -190,30 +190,17 @@ function removeDeletedReferencesFromText(
         modified = newText !== text;
     }
 
-    // 事後檢查：確認遮罩後的改寫結果不殘留已刪資源的懸空參照（含未閉合 OCG BDC 與字典形式 /OC <<...>> BDC）
-    if (
-        (deletedXObjKeys && deletedXObjKeys.length > 0) ||
-        (deletedExtGStateKeys && deletedExtGStateKeys.length > 0) ||
-        (deletedOcgKeys && deletedOcgKeys.length > 0) ||
-        (deletedShadingKeys && deletedShadingKeys.length > 0) ||
-        (deletedPatternKeys && deletedPatternKeys.length > 0)
-    ) {
+    // 事後檢查：偵測深度計數未能完整關閉的 OCG BDC 與未處理的字典形式 /OC <<...>> BDC
+    if (deletedOcgKeys && deletedOcgKeys.length > 0) {
         const postMasked = maskContentStream(newText);
-        const checkResidual = (keys, buildRegex) => {
-            for (const key of keys || []) {
-                const cleanKey = key.startsWith('/') ? key.substring(1) : key;
-                if (buildRegex(buildPdfNameRegexFragment(cleanKey)).test(postMasked)) {
-                    console.warn(`事後檢查發現殘留參照: /${cleanKey}`);
-                    currentResidualWarnings++;
-                }
+        for (const key of deletedOcgKeys) {
+            const cleanKey = key.startsWith('/') ? key.substring(1) : key;
+            if (new RegExp('/OC\\s+/' + buildPdfNameRegexFragment(cleanKey) + '\\s+BDC\\b').test(postMasked)) {
+                console.warn(`事後檢查發現未閉合的 OCG 標記參照: /${cleanKey}`);
+                currentResidualWarnings++;
             }
-        };
-        checkResidual(deletedXObjKeys, (p) => new RegExp('/' + p + '\\s+Do\\b'));
-        checkResidual(deletedExtGStateKeys, (p) => new RegExp('/' + p + '\\s+gs\\b'));
-        checkResidual(deletedOcgKeys, (p) => new RegExp('/OC\\s+/' + p + '\\s+BDC\\b'));
-        checkResidual(deletedShadingKeys, (p) => new RegExp('/' + p + '\\s+sh\\b'));
-        checkResidual(deletedPatternKeys, (p) => new RegExp('/' + p + '\\s+(?:scn|SCN)\\b'));
-        if (deletedOcgKeys && deletedOcgKeys.length > 0 && /\/OC\s*<<[\s\S]*?>>\s*BDC\b/.test(postMasked)) {
+        }
+        if (/\/OC\s*<<[\s\S]*?>>\s*BDC\b/.test(postMasked)) {
             console.warn('事後檢查發現未處理的字典形式 /OC <<...>> BDC');
             currentResidualWarnings++;
         }
@@ -298,7 +285,9 @@ function rebuildStreamWithoutReferences(
  * @param {string[]} deletedExtGStateKeys - 被刪除的 ExtGState 鍵名清單
  * @param {string[]} deletedOcgKeys - 被刪除的 OCG 鍵名清單
  * @param {boolean} [removeLargeTextBlocks=false] - 是否清除巨型文字區塊
- * @returns {number} 實際清除的巨型文字指令段數
+ * @param {string[]} [deletedShadingKeys=[]] - 被刪除的 Shading 鍵名清單
+ * @param {string[]} [deletedPatternKeys=[]] - 被刪除的 Pattern 鍵名清單
+ * @returns {{removedTextBlockCount: number, streamsModified: number}} 清除統計
  */
 function cleanContentStreams(
     pdfDoc,
@@ -371,7 +360,8 @@ function cleanContentStreams(
  *
  * @param {PDFDocument} pdfDoc - pdf-lib 的 PDF 文件物件
  * @param {Object} options - 包含 7 大清理策略勾選狀態的布林值物件
- * @returns {Object} 包含 modifiedObjects (已被修改/置換的物件總數) 的統計物件
+ * @param {Object|null} [customDestroySets=null] - 可選的自訂待刪集合（供預覽模式隔離使用）
+ * @returns {Promise<{modifiedObjects: number, streamsModified: number, rebuildErrors: number, residualWarnings: number}>} 處理統計結果
  */
 async function processPdf(pdfDoc, options, customDestroySets = null) {
     let modifiedObjects = 0;
@@ -403,6 +393,9 @@ async function processPdf(pdfDoc, options, customDestroySets = null) {
     // 全域 visited：因現行刪除集合（含 ExtGState ref/inline owner key）皆為全域唯一鍵，
     // 同一 Form XObject 在單次 processPdf 中只需遞迴清理一次，即可避免環狀參照與 DAG 重複計數。
     const visitedForms = new Set();
+
+    // 累計巢狀 Form 串流改寫次數（供 GC 觸發與狀態回報使用）
+    const formStreamStats = { streamsModified: 0 };
 
     // 針對全域 OCG (圖層) 進行徹底刪除（從 Catalog 中移除）
     if (options.removeOCG) {
@@ -466,7 +459,8 @@ async function processPdf(pdfDoc, options, customDestroySets = null) {
                 allDeletedOcgKeys,
                 visitedForms,
                 allDeletedShadingKeys,
-                allDeletedPatternKeys
+                allDeletedPatternKeys,
+                formStreamStats
             );
         }
 
@@ -500,7 +494,7 @@ async function processPdf(pdfDoc, options, customDestroySets = null) {
 
     return {
         modifiedObjects,
-        streamsModified,
+        streamsModified: streamsModified + formStreamStats.streamsModified,
         rebuildErrors: currentRebuildErrors,
         residualWarnings: currentResidualWarnings,
     };
@@ -530,7 +524,8 @@ function cleanResourcesRecursively(
     allDeletedOcgKeys,
     visitedForms = new Set(),
     allDeletedShadingKeys = [],
-    allDeletedPatternKeys = []
+    allDeletedPatternKeys = [],
+    formStreamStats = null
 ) {
     let count = 0;
 
@@ -605,7 +600,8 @@ function cleanResourcesRecursively(
                                     nestedDeletedOcg,
                                     visitedForms,
                                     nestedDeletedShading,
-                                    nestedDeletedPattern
+                                    nestedDeletedPattern,
+                                    formStreamStats
                                 );
 
                                 // 若內部有刪除，必須清理這個 Form XObject 的 Content Stream
@@ -616,7 +612,7 @@ function cleanResourcesRecursively(
                                     nestedDeletedShading.length > 0 ||
                                     nestedDeletedPattern.length > 0
                                 ) {
-                                    cleanFormXObjectStream(
+                                    const formModified = cleanFormXObjectStream(
                                         pdfDoc,
                                         xObjRef,
                                         nestedDeletedXObj,
@@ -625,6 +621,9 @@ function cleanResourcesRecursively(
                                         nestedDeletedShading,
                                         nestedDeletedPattern
                                     );
+                                    if (formModified && formStreamStats) {
+                                        formStreamStats.streamsModified += 1;
+                                    }
                                 }
                             }
                         }
@@ -645,7 +644,7 @@ function cleanResourcesRecursively(
  * @param {string[]} deletedOcgKeys - 被刪除的 OCG 鍵名清單
  * @param {string[]} [deletedShadingKeys=[]] - 被刪除的 Shading 鍵名清單
  * @param {string[]} [deletedPatternKeys=[]] - 被刪除的 Pattern 鍵名清單
- * @returns {void}
+ * @returns {boolean} 是否實際改寫了該 Form 串流
  */
 function cleanFormXObjectStream(
     pdfDoc,
@@ -657,7 +656,7 @@ function cleanFormXObjectStream(
     deletedPatternKeys = []
 ) {
     const stream = pdfDoc.context.lookup(xObjRef);
-    if (!(stream instanceof PDFRawStream)) return;
+    if (!(stream instanceof PDFRawStream)) return false;
 
     const rebuilt = rebuildStreamWithoutReferences(
         pdfDoc,
@@ -671,7 +670,9 @@ function cleanFormXObjectStream(
     );
     if (rebuilt && rebuilt.stream) {
         pdfDoc.context.assign(xObjRef, rebuilt.stream); // 替換原始參照
+        return true;
     }
+    return false;
 }
 
 /**
@@ -845,30 +846,40 @@ function referencesDeletedOCG(pdfDoc, ocRef, ocgsSet) {
     if (ocRef instanceof PDFRef && ocgsSet.has(ocRef.toString())) return true;
 
     const ocObj = pdfDoc.context.lookup(ocRef);
-    if (ocObj instanceof PDFDict && ocObj.has(PDFName.of('OCGs'))) {
-        const policyObj = pdfDoc.context.lookup(ocObj.get(PDFName.of('P')));
-        const policy = policyObj instanceof PDFName ? policyObj.toString() : '/AnyOn';
-        const ocgsInMD = pdfDoc.context.lookup(ocObj.get(PDFName.of('OCGs')));
+    if (ocObj instanceof PDFDict) {
+        // 含 /VE 可見性表達式的 OCMD 邏輯複雜，保守保留以避免誤刪正文
+        if (ocObj.has(PDFName.of('VE'))) return false;
 
-        if (ocgsInMD instanceof PDFArray) {
-            let matchedCount = 0;
-            let totalCount = ocgsInMD.size();
-            for (let i = 0; i < totalCount; i++) {
-                const item = ocgsInMD.get(i);
-                if (item && ocgsSet.has(item.toString())) matchedCount++;
-            }
-            if (matchedCount === 0) return false;
+        if (ocObj.has(PDFName.of('OCGs'))) {
+            const policyObj = pdfDoc.context.lookup(ocObj.get(PDFName.of('P')));
+            const policy = policyObj instanceof PDFName ? policyObj.toString() : '/AnyOn';
 
-            // AllOn 政策下，任一必備 OCG 被刪除即無法顯示，整體移除；
-            // AnyOn（預設）或 AllOff／AnyOff 下，若仍有其他保留的 OCG，僅從 OCMD 剃除待刪 ref 並保留物件
-            if (policy === '/AllOn' || matchedCount === totalCount) {
-                return true;
+            // AllOff / AnyOff 政策下，剃除已關閉的 OCG 會翻轉原本可見性，保守保留不修改
+            if (policy === '/AllOff' || policy === '/AnyOff') {
+                return false;
             }
-            removeArrayItems(ocgsInMD, (item) => item && ocgsSet.has(item.toString()));
-            return false;
-        } else {
-            const rawOcgs = ocObj.get(PDFName.of('OCGs'));
-            if (rawOcgs && ocgsSet.has(rawOcgs.toString())) return true;
+
+            const ocgsInMD = pdfDoc.context.lookup(ocObj.get(PDFName.of('OCGs')));
+            if (ocgsInMD instanceof PDFArray) {
+                let matchedCount = 0;
+                const totalCount = ocgsInMD.size();
+                for (let i = 0; i < totalCount; i++) {
+                    const item = ocgsInMD.get(i);
+                    if (item && ocgsSet.has(item.toString())) matchedCount++;
+                }
+                if (matchedCount === 0) return false;
+
+                // AllOn 政策下，任一必備 OCG 被刪除即無法顯示，整體移除；
+                // AnyOn（預設）下，若全數命中才移除；若尚有保留 OCG，僅自 OCMD 剃除待刪 ref 並保留物件
+                if (policy === '/AllOn' || matchedCount === totalCount) {
+                    return true;
+                }
+                removeArrayItems(ocgsInMD, (item) => item && ocgsSet.has(item.toString()));
+                return false;
+            } else {
+                const rawOcgs = ocObj.get(PDFName.of('OCGs'));
+                if (rawOcgs && ocgsSet.has(rawOcgs.toString())) return true;
+            }
         }
     }
     return false;

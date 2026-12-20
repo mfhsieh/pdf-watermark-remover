@@ -908,13 +908,14 @@ function scanAnnotations(scanDoc, page, pageIndex) {
 }
 
 /**
- * 輔助函式：註冊或更新跨頁的 XObject (共用於 Form 與 Image)
+ * 輔助函式：註冊或更新跨頁的 XObject / ExtGState
  * @param {Map} detectedMap - 目標偵測 Map
  * @param {string} refStr - 物件參照字串
  * @param {number} pageIndex - 當前頁面索引 (0-based)
  * @param {Function} createEntryFn - 建立新 entry 的回呼函式
  * @param {Function} isSuspectFn - 判斷是否為浮水印的回呼函式
  * @param {string[]} destroyList - 待刪除清單
+ * @param {string|null} [aliasKeyName=null] - 同 ref 在其他頁或巢狀層出現時的別名，若命中鍵名特徵亦補進待刪除清單
  */
 function registerOrUpdateXObject(
     detectedMap,
@@ -980,8 +981,9 @@ function collectDrawnXObjectRefs(scanDoc, page) {
             doRegex.lastIndex = 0;
             let m;
             while ((m = doRegex.exec(masked)) !== null) {
-                const name = m[1];
-                const objRef = xObjDict.get(PDFName.of(name));
+                const rawName = m[1];
+                const decodedName = decodePdfNameHex(rawName);
+                const objRef = xObjDict.get(PDFName.of(rawName)) || xObjDict.get(PDFName.of(decodedName));
                 if (!objRef) continue;
                 const refStr = objRef.toString();
                 drawnRefs.add(refStr);
@@ -1048,8 +1050,19 @@ function scanResources(scanDoc, page, pageIndex) {
                     if (!xObjRef) continue;
 
                     const refStr = xObjRef.toString();
-                    // 以 ref 字串避免跨字典循環參照
-                    if (scannedRefs.has(refStr)) continue;
+                    const keyName = key.value();
+                    // 同頁內若同一 ref 以不同別名再次出現，仍須檢查新別名是否命中鍵名特徵
+                    if (scannedRefs.has(refStr)) {
+                        if (isSuspectKeyName(keyName)) {
+                            if (detectedFormXObjects.has(refStr) && !formXObjectsToDestroy.includes(refStr)) {
+                                formXObjectsToDestroy.push(refStr);
+                            }
+                            if (detectedImages.has(refStr) && !imagesToDestroy.includes(refStr)) {
+                                imagesToDestroy.push(refStr);
+                            }
+                        }
+                        continue;
+                    }
                     scannedRefs.add(refStr);
 
                     const xObj = scanDoc.context.lookup(xObjRef);
@@ -1058,8 +1071,6 @@ function scanResources(scanDoc, page, pageIndex) {
                             ? scanDoc.context.lookup(xObj.dict.get(PDFName.of('Subtype')))
                             : null;
                     if (subtype instanceof PDFName) {
-                        const keyName = key.value();
-
                         if (subtype.toString() === '/Form' && xObj instanceof PDFRawStream) {
                             try {
                                 const data = getDecodedStreamContents(xObj);
@@ -1231,7 +1242,7 @@ function scanDirectContent(scanDoc, page, pageIndex) {
                         page: existing ? existing.page : pageIndex + 1,
                         ref: streamRef,
                         rawText: rawStr,
-                        streamIndex: entry.index,
+                        streamIndex: existing ? existing.streamIndex : entry.index,
                         streamCount: mergedStreamCount,
                         keywordMatched: existing ? existing.keywordMatched || keywordMatched : keywordMatched,
                     };

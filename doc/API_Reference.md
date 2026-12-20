@@ -225,10 +225,10 @@
 <dd><p>共用串流重構邏輯：解碼二進位串流，抹除已刪除資源的參照指令，並重構為新的 PDFRawStream。
 若內容有被修改，則回傳重構後的新串流與移除的巨型文字段數，否則回傳 null。</p>
 </dd>
-<dt><a href="#cleanContentStreams">cleanContentStreams(pdfDoc, page, deletedXObjKeys, deletedExtGStateKeys, deletedOcgKeys, [removeLargeTextBlocks])</a> ⇒ <code>number</code></dt>
+<dt><a href="#cleanContentStreams">cleanContentStreams(pdfDoc, page, deletedXObjKeys, deletedExtGStateKeys, deletedOcgKeys, [removeLargeTextBlocks], [deletedShadingKeys], [deletedPatternKeys])</a> ⇒ <code>Object</code></dt>
 <dd><p>清理 content stream 中對已刪除資源的參考，防止 Acrobat Reader 報錯</p>
 </dd>
-<dt><a href="#processPdf">processPdf(pdfDoc, options)</a> ⇒ <code>Object</code></dt>
+<dt><a href="#processPdf">processPdf(pdfDoc, options, [customDestroySets])</a> ⇒ <code>Promise.&lt;{modifiedObjects: number, streamsModified: number, rebuildErrors: number, residualWarnings: number}&gt;</code></dt>
 <dd><p>核心重構清除引擎：遍歷 PDF 物件樹並執行浮水印置換</p>
 <p>為了防止直接刪除 PDF 字典物件導致內部資源樹引用斷裂（引發 PDF 檔損毀打不開），
 本清除引擎採用「無損清除技術」—— 將需要清除的物件從資源字典中移除，
@@ -238,7 +238,7 @@
 <dt><a href="#cleanResourcesRecursively">cleanResourcesRecursively(pdfDoc, resources, ownerId, options, destroySets, allDeletedXObjectKeys, allDeletedExtGStateKeys, allDeletedOcgKeys, [visitedForms])</a> ⇒ <code>number</code></dt>
 <dd><p>遞迴清理 Resources (支援巢狀 Form XObject，具 visited 防止環狀參照與 DAG 重複處理)</p>
 </dd>
-<dt><a href="#cleanFormXObjectStream">cleanFormXObjectStream(pdfDoc, xObjRef, deletedXObjKeys, deletedExtGStateKeys, deletedOcgKeys, [deletedShadingKeys], [deletedPatternKeys])</a> ⇒ <code>void</code></dt>
+<dt><a href="#cleanFormXObjectStream">cleanFormXObjectStream(pdfDoc, xObjRef, deletedXObjKeys, deletedExtGStateKeys, deletedOcgKeys, [deletedShadingKeys], [deletedPatternKeys])</a> ⇒ <code>boolean</code></dt>
 <dd><p>專門用於清理 Form XObject 內部 Content Stream 的函式</p>
 </dd>
 <dt><a href="#removeDictEntries">removeDictEntries(pdfDoc, resources, dictKeyName, shouldDeleteFn)</a> ⇒ <code>Object</code></dt>
@@ -359,8 +359,8 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 <dt><a href="#scanAnnotations">scanAnnotations(scanDoc, page, pageIndex)</a></dt>
 <dd><p>掃描並記錄指定頁面中的註解 (Annotations)</p>
 </dd>
-<dt><a href="#registerOrUpdateXObject">registerOrUpdateXObject(detectedMap, refStr, pageIndex, createEntryFn, isSuspectFn, destroyList)</a></dt>
-<dd><p>輔助函式：註冊或更新跨頁的 XObject (共用於 Form 與 Image)</p>
+<dt><a href="#registerOrUpdateXObject">registerOrUpdateXObject(detectedMap, refStr, pageIndex, createEntryFn, isSuspectFn, destroyList, [aliasKeyName])</a></dt>
+<dd><p>輔助函式：註冊或更新跨頁的 XObject / ExtGState</p>
 </dd>
 <dt><a href="#registerSuspectEntry">registerSuspectEntry(detectedMap, key, entry, isSuspectFn, destroyList)</a></dt>
 <dd><p>輔助函式：註冊偵測到的物件並判斷是否為浮水印 (供單頁/全域物件共用)</p>
@@ -448,7 +448,15 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 </dd>
 <dt><a href="#findInlineImageEnd">findInlineImageEnd(text, biStart)</a> ⇒ <code>number</code></dt>
 <dd><p>檢查 text[biStart] 是否為獨立的 inline image 起始算符 BI，若是則找出對應 EI 的結束偏移。
-找不到合法 EI 時回傳 -1（不盲目遮罩到串流結尾，避免誤判導致後續串流全數失明）。</p>
+回傳值：</p>
+<ul>
+<li><blockquote>
+<p>= 0：合法 inline image 區段的結束索引（不含）</p>
+</blockquote>
+</li>
+<li>-1：當前位置不是合法 BI...ID</li>
+<li>-2：找到 BI...ID 但串流剩餘區段完全沒有合法 EI（呼叫端可設旗標避免多個無 EI 的 BI 造成 O(n²)）</li>
+</ul>
 </dd>
 <dt><a href="#maskContentStream">maskContentStream(text)</a> ⇒ <code>string</code></dt>
 <dd><p>Offset-preserving PDF Content Stream 遮罩器。
@@ -494,9 +502,12 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 單串流頁面刪除整個 Contents 會清空整頁正文，因此僅在多串流頁面自動預選；
 單串流命中時仍會記錄於 entry.keywordMatched 並在 UI 顯示警告徽章。</p>
 </dd>
+<dt><a href="#decodePdfNameHex">decodePdfNameHex(rawName)</a> ⇒ <code>string</code></dt>
+<dd><p>將 PDF 名稱中的 #XX 十六進位編碼還原為對應字元（例如 &quot;Key#20Name&quot; -&gt; &quot;Key Name&quot;）</p>
+</dd>
 <dt><a href="#buildPdfNameRegexFragment">buildPdfNameRegexFragment(cleanKey)</a> ⇒ <code>string</code></dt>
 <dd><p>建構可同時匹配字面 PDF 名稱與 #XX 十六進位編碼名稱的正則片段。
-例如 &quot;Key Name&quot; 可同時匹配 &quot;Key Name&quot; 與 &quot;Key#20Name&quot;。</p>
+空白、分隔符與 &#39;#&#39; 在 PDF 名稱語法中只能以 #XX 形式出現，不允許字面匹配以避免跨 token 誤配。</p>
 </dd>
 <dt><a href="#analyzeTextBlocks">analyzeTextBlocks(rawStr, [threshold], [preMasked])</a> ⇒ <code>Object</code></dt>
 <dd><p>共用巨型文字區塊分析函式（掃描、清除、預覽三處共用同一判定邏輯）。
@@ -1067,11 +1078,11 @@ STRATEGY_REGISTRY 將各種清理策略封裝註冊。
 
 <a name="cleanContentStreams"></a>
 
-## cleanContentStreams(pdfDoc, page, deletedXObjKeys, deletedExtGStateKeys, deletedOcgKeys, [removeLargeTextBlocks]) ⇒ <code>number</code>
+## cleanContentStreams(pdfDoc, page, deletedXObjKeys, deletedExtGStateKeys, deletedOcgKeys, [removeLargeTextBlocks], [deletedShadingKeys], [deletedPatternKeys]) ⇒ <code>Object</code>
 清理 content stream 中對已刪除資源的參考，防止 Acrobat Reader 報錯
 
 **Kind**: global function  
-**Returns**: <code>number</code> - 實際清除的巨型文字指令段數  
+**Returns**: <code>Object</code> - 清除統計  
 
 | Param | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -1081,6 +1092,8 @@ STRATEGY_REGISTRY 將各種清理策略封裝註冊。
 | deletedExtGStateKeys | <code>Array.&lt;string&gt;</code> |  | 被刪除的 ExtGState 鍵名清單 |
 | deletedOcgKeys | <code>Array.&lt;string&gt;</code> |  | 被刪除的 OCG 鍵名清單 |
 | [removeLargeTextBlocks] | <code>boolean</code> | <code>false</code> | 是否清除巨型文字區塊 |
+| [deletedShadingKeys] | <code>Array.&lt;string&gt;</code> | <code>[]</code> | 被刪除的 Shading 鍵名清單 |
+| [deletedPatternKeys] | <code>Array.&lt;string&gt;</code> | <code>[]</code> | 被刪除的 Pattern 鍵名清單 |
 
 <a name="cleanContentStreams..processStream"></a>
 
@@ -1097,7 +1110,7 @@ STRATEGY_REGISTRY 將各種清理策略封裝註冊。
 
 <a name="processPdf"></a>
 
-## processPdf(pdfDoc, options) ⇒ <code>Object</code>
+## processPdf(pdfDoc, options, [customDestroySets]) ⇒ <code>Promise.&lt;{modifiedObjects: number, streamsModified: number, rebuildErrors: number, residualWarnings: number}&gt;</code>
 核心重構清除引擎：遍歷 PDF 物件樹並執行浮水印置換
 
 為了防止直接刪除 PDF 字典物件導致內部資源樹引用斷裂（引發 PDF 檔損毀打不開），
@@ -1106,12 +1119,13 @@ STRATEGY_REGISTRY 將各種清理策略封裝註冊。
 同時執行單頁資源隔離複製，確保頁面間的修改不互相干擾。
 
 **Kind**: global function  
-**Returns**: <code>Object</code> - 包含 modifiedObjects (已被修改/置換的物件總數) 的統計物件  
+**Returns**: <code>Promise.&lt;{modifiedObjects: number, streamsModified: number, rebuildErrors: number, residualWarnings: number}&gt;</code> - 處理統計結果  
 
-| Param | Type | Description |
-| --- | --- | --- |
-| pdfDoc | <code>PDFDocument</code> | pdf-lib 的 PDF 文件物件 |
-| options | <code>Object</code> | 包含 7 大清理策略勾選狀態的布林值物件 |
+| Param | Type | Default | Description |
+| --- | --- | --- | --- |
+| pdfDoc | <code>PDFDocument</code> |  | pdf-lib 的 PDF 文件物件 |
+| options | <code>Object</code> |  | 包含 7 大清理策略勾選狀態的布林值物件 |
+| [customDestroySets] | <code>Object</code> \| <code>null</code> | <code></code> | 可選的自訂待刪集合（供預覽模式隔離使用） |
 
 <a name="cleanResourcesRecursively"></a>
 
@@ -1135,10 +1149,11 @@ STRATEGY_REGISTRY 將各種清理策略封裝註冊。
 
 <a name="cleanFormXObjectStream"></a>
 
-## cleanFormXObjectStream(pdfDoc, xObjRef, deletedXObjKeys, deletedExtGStateKeys, deletedOcgKeys, [deletedShadingKeys], [deletedPatternKeys]) ⇒ <code>void</code>
+## cleanFormXObjectStream(pdfDoc, xObjRef, deletedXObjKeys, deletedExtGStateKeys, deletedOcgKeys, [deletedShadingKeys], [deletedPatternKeys]) ⇒ <code>boolean</code>
 專門用於清理 Form XObject 內部 Content Stream 的函式
 
 **Kind**: global function  
+**Returns**: <code>boolean</code> - 是否實際改寫了該 Form 串流  
 
 | Param | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -1627,19 +1642,20 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 
 <a name="registerOrUpdateXObject"></a>
 
-## registerOrUpdateXObject(detectedMap, refStr, pageIndex, createEntryFn, isSuspectFn, destroyList)
-輔助函式：註冊或更新跨頁的 XObject (共用於 Form 與 Image)
+## registerOrUpdateXObject(detectedMap, refStr, pageIndex, createEntryFn, isSuspectFn, destroyList, [aliasKeyName])
+輔助函式：註冊或更新跨頁的 XObject / ExtGState
 
 **Kind**: global function  
 
-| Param | Type | Description |
-| --- | --- | --- |
-| detectedMap | <code>Map</code> | 目標偵測 Map |
-| refStr | <code>string</code> | 物件參照字串 |
-| pageIndex | <code>number</code> | 當前頁面索引 (0-based) |
-| createEntryFn | <code>function</code> | 建立新 entry 的回呼函式 |
-| isSuspectFn | <code>function</code> | 判斷是否為浮水印的回呼函式 |
-| destroyList | <code>Array.&lt;string&gt;</code> | 待刪除清單 |
+| Param | Type | Default | Description |
+| --- | --- | --- | --- |
+| detectedMap | <code>Map</code> |  | 目標偵測 Map |
+| refStr | <code>string</code> |  | 物件參照字串 |
+| pageIndex | <code>number</code> |  | 當前頁面索引 (0-based) |
+| createEntryFn | <code>function</code> |  | 建立新 entry 的回呼函式 |
+| isSuspectFn | <code>function</code> |  | 判斷是否為浮水印的回呼函式 |
+| destroyList | <code>Array.&lt;string&gt;</code> |  | 待刪除清單 |
+| [aliasKeyName] | <code>string</code> \| <code>null</code> | <code>null</code> | 同 ref 在其他頁或巢狀層出現時的別名，若命中鍵名特徵亦補進待刪除清單 |
 
 <a name="registerSuspectEntry"></a>
 
@@ -1819,7 +1835,7 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 | Param | Type | Default | Description |
 | --- | --- | --- | --- |
 | pdfBytes | <code>Uint8Array</code> |  | pdf-lib 輸出的 PDF 位元組陣列 |
-| [expectedPageCount] | <code>number</code> \| <code>null</code> | <code></code> | 預期的總頁數（供完整性驗證） |
+| [expectedPageCount] | <code>number</code> \| <code>null</code> | <code></code> | 預期的總頁數（供基本結構驗證） |
 
 <a name="promptForPassword"></a>
 
@@ -1927,10 +1943,13 @@ Annots 是蓋在 PDF 正文上方的附加元件（包括電子簽章、印章�
 
 ## findInlineImageEnd(text, biStart) ⇒ <code>number</code>
 檢查 text[biStart] 是否為獨立的 inline image 起始算符 BI，若是則找出對應 EI 的結束偏移。
-找不到合法 EI 時回傳 -1（不盲目遮罩到串流結尾，避免誤判導致後續串流全數失明）。
+回傳值：
+- >= 0：合法 inline image 區段的結束索引（不含）
+- -1：當前位置不是合法 BI...ID
+- -2：找到 BI...ID 但串流剩餘區段完全沒有合法 EI（呼叫端可設旗標避免多個無 EI 的 BI 造成 O(n²)）
 
 **Kind**: global function  
-**Returns**: <code>number</code> - 若為合法 inline image 區段，回傳結束索引（不含）；否則回傳 -1  
+**Returns**: <code>number</code> - 結束索引、-1 或 -2  
 
 | Param | Type | Description |
 | --- | --- | --- |
@@ -2073,11 +2092,23 @@ Offset-preserving PDF Content Stream 遮罩器。
 | --- | --- | --- |
 | entry | <code>Object</code> | 頁面直接內容偵測 Entry |
 
+<a name="decodePdfNameHex"></a>
+
+## decodePdfNameHex(rawName) ⇒ <code>string</code>
+將 PDF 名稱中的 #XX 十六進位編碼還原為對應字元（例如 "Key#20Name" -> "Key Name"）
+
+**Kind**: global function  
+**Returns**: <code>string</code> - 解碼後的名稱  
+
+| Param | Type | Description |
+| --- | --- | --- |
+| rawName | <code>string</code> | 原始 PDF 名稱（不含前綴斜線） |
+
 <a name="buildPdfNameRegexFragment"></a>
 
 ## buildPdfNameRegexFragment(cleanKey) ⇒ <code>string</code>
 建構可同時匹配字面 PDF 名稱與 #XX 十六進位編碼名稱的正則片段。
-例如 "Key Name" 可同時匹配 "Key Name" 與 "Key#20Name"。
+空白、分隔符與 '#' 在 PDF 名稱語法中只能以 #XX 形式出現，不允許字面匹配以避免跨 token 誤配。
 
 **Kind**: global function  
 **Returns**: <code>string</code> - 正則表達式片段  

@@ -264,7 +264,7 @@ async function decryptWithQpdfWasm(pdfBytes, password = '') {
  * 產出後會驗證位元組非空、可被 PDFDocument 載入且頁數與原本一致，不符即拋錯觸發回退。
  *
  * @param {Uint8Array} pdfBytes - pdf-lib 輸出的 PDF 位元組陣列
- * @param {number|null} [expectedPageCount=null] - 預期的總頁數（供完整性驗證）
+ * @param {number|null} [expectedPageCount=null] - 預期的總頁數（供基本結構驗證）
  * @returns {Promise<Uint8Array>} 經 qpdf 回收孤兒物件後的 PDF 位元組陣列
  */
 async function rewriteWithQpdfWasm(pdfBytes, expectedPageCount = null) {

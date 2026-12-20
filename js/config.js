@@ -169,7 +169,11 @@ function loadGlobalKeywords() {
             sanitizedKeys.every((kw, idx) => kw === LEGACY_V254_KEY_KEYWORDS[idx])
         ) {
             sanitizedKeys = [...DEFAULT_KEY_KEYWORDS];
-            localStorage.setItem('WATERMARK_KEY_KEYWORDS', JSON.stringify(sanitizedKeys));
+            try {
+                localStorage.setItem('WATERMARK_KEY_KEYWORDS', JSON.stringify(sanitizedKeys));
+            } catch {
+                // 隱私模式或配額不足時略過寫回，不得連累其餘設定回退預設
+            }
         }
         WATERMARK_KEY_KEYWORDS = sanitizedKeys;
         WATERMARK_CONTENT_KEYWORDS = sanitizeKeywordArray(parsedContents, DEFAULT_CONTENT_KEYWORDS);

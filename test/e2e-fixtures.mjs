@@ -1,5 +1,5 @@
 /**
- * @fileoverview 合成測試 PDF (T01–T12) 端到端驗證腳本（file:// 本地離線模式）
+ * @fileoverview 合成測試 PDF (T01–T14) 端到端驗證腳本（file:// 本地離線模式）
  * 執行方式：npm run test:fixtures
  */
 import puppeteer from 'puppeteer';
@@ -392,10 +392,13 @@ async function main() {
                     '/t14_plain.pdf',
                     '/t14_enc.pdf',
                 ]);
+                if (rc !== 0 && rc !== 3) {
+                    qpdf.FS.unlink('/t14_plain.pdf');
+                    throw new Error('Failed to encrypt T14 fixture: rc=' + rc);
+                }
                 const out = qpdf.FS.readFile('/t14_enc.pdf');
                 qpdf.FS.unlink('/t14_plain.pdf');
                 qpdf.FS.unlink('/t14_enc.pdf');
-                if (rc !== 0 && rc !== 3) throw new Error('Failed to encrypt T14 fixture: rc=' + rc);
                 let s = '';
                 for (let i = 0; i < out.length; i++) s += String.fromCharCode(out[i]);
                 return btoa(s);

@@ -160,7 +160,7 @@ processButton.addEventListener('click', async () => {
         if (result.residualWarnings && result.residualWarnings > 0) {
             addStatusMessage(
                 `⚠️ 注意：事後檢查偵測到 ${result.residualWarnings} 處可能殘留的資源參照，建議下載後以閱讀器確認顯示效果。`,
-                'info'
+                'error'
             );
         }
 

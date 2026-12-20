@@ -63,10 +63,14 @@ function isOperatorLeadingBoundary(ch) {
 
 /**
  * 檢查 text[biStart] 是否為獨立的 inline image 起始算符 BI，若是則找出對應 EI 的結束偏移。
- * 找不到合法 EI 時回傳 -1（不盲目遮罩到串流結尾，避免誤判導致後續串流全數失明）。
+ * 回傳值：
+ * - >= 0：合法 inline image 區段的結束索引（不含）
+ * - -1：當前位置不是合法 BI...ID
+ * - -2：找到 BI...ID 但串流剩餘區段完全沒有合法 EI（呼叫端可設旗標避免多個無 EI 的 BI 造成 O(n²)）
+ *
  * @param {string} text - 內容串流文字
  * @param {number} biStart - 起始索引
- * @returns {number} 若為合法 inline image 區段，回傳結束索引（不含）；否則回傳 -1
+ * @returns {number} 結束索引、-1 或 -2
  */
 function findInlineImageEnd(text, biStart) {
     const len = text.length;
@@ -122,7 +126,7 @@ function findInlineImageEnd(text, biStart) {
         }
         k++;
     }
-    return -1;
+    return -2;
 }
 
 /**
@@ -141,6 +145,7 @@ function maskContentStream(text) {
     const len = text.length;
     const out = new Array(len);
     let i = 0;
+    let noMoreEI = false;
 
     while (i < len) {
         const ch = text[i];
@@ -207,14 +212,18 @@ function maskContentStream(text) {
             continue;
         }
 
-        // 4. Inline Image: BI ... ID <binary> EI（共用邊界解析）
-        const inlineEnd = findInlineImageEnd(text, i);
-        if (inlineEnd !== -1) {
-            for (let p = i; p < inlineEnd; p++) {
-                out[p] = ' ';
+        // 4. Inline Image: BI ... ID <binary> EI（共用邊界解析，noMoreEI 防護 O(n²)）
+        if (!noMoreEI) {
+            const inlineEnd = findInlineImageEnd(text, i);
+            if (inlineEnd >= 0) {
+                for (let p = i; p < inlineEnd; p++) {
+                    out[p] = ' ';
+                }
+                i = inlineEnd;
+                continue;
+            } else if (inlineEnd === -2) {
+                noMoreEI = true;
             }
-            i = inlineEnd;
-            continue;
         }
 
         out[i] = ch;
@@ -236,6 +245,7 @@ function stripInlineImages(text) {
     const chunks = [];
     let segStart = 0;
     let i = 0;
+    let noMoreEI = false;
 
     while (i < len) {
         const ch = text[i];
@@ -274,13 +284,17 @@ function stripInlineImages(text) {
             continue;
         }
 
-        // 偵測真實的 Inline Image 區段並切除
-        const inlineEnd = findInlineImageEnd(text, i);
-        if (inlineEnd !== -1) {
-            chunks.push(text.substring(segStart, i), ' ');
-            i = inlineEnd;
-            segStart = i;
-            continue;
+        // 偵測真實的 Inline Image 區段並切除（noMoreEI 防護 O(n²)）
+        if (!noMoreEI) {
+            const inlineEnd = findInlineImageEnd(text, i);
+            if (inlineEnd >= 0) {
+                chunks.push(text.substring(segStart, i), ' ');
+                i = inlineEnd;
+                segStart = i;
+                continue;
+            } else if (inlineEnd === -2) {
+                noMoreEI = true;
+            }
         }
 
         i++;
@@ -411,8 +425,18 @@ function isSuspectDirectContent(entry) {
 }
 
 /**
+ * 將 PDF 名稱中的 #XX 十六進位編碼還原為對應字元（例如 "Key#20Name" -> "Key Name"）
+ * @param {string} rawName - 原始 PDF 名稱（不含前綴斜線）
+ * @returns {string} 解碼後的名稱
+ */
+function decodePdfNameHex(rawName) {
+    if (!rawName || !rawName.includes('#')) return rawName;
+    return rawName.replace(/#([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+/**
  * 建構可同時匹配字面 PDF 名稱與 #XX 十六進位編碼名稱的正則片段。
- * 例如 "Key Name" 可同時匹配 "Key Name" 與 "Key#20Name"。
+ * 空白、分隔符與 '#' 在 PDF 名稱語法中只能以 #XX 形式出現，不允許字面匹配以避免跨 token 誤配。
  * @param {string} cleanKey - 不含前綴斜線的資源鍵名
  * @returns {string} 正則表達式片段
  */
@@ -424,7 +448,11 @@ function buildPdfNameRegexFragment(cleanKey) {
         if (code <= 0xff) {
             const hex = code.toString(16).padStart(2, '0');
             const hexPat = `#(?:${hex.toLowerCase()}|${hex.toUpperCase()})`;
-            out += `(?:${escapeRegex(ch)}|${hexPat})`;
+            if (isPdfDelimiterOrSpace(ch) || ch === '#') {
+                out += hexPat;
+            } else {
+                out += `(?:${escapeRegex(ch)}|${hexPat})`;
+            }
         } else {
             out += escapeRegex(ch);
         }

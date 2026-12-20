@@ -301,6 +301,7 @@ For more information, please refer to <http://unlicense.org/>
    Copyright [yyyy] [name of copyright owner]
 
    Licensed under the Apache License, Version 2.0 (the "License");
+(Full Apache License 2.0 text is included in Section 3 above.)
    you may not use this file except in compliance with the License.
    You may obtain a copy of the License at
 
@@ -320,6 +321,7 @@ Copyright (c) 2005-2024 Jay Berkenbilt and QPDF contributors
 WebAssembly packaging: qpdf-wasm-esm-embedded contributors
 
 Licensed under the Apache License, Version 2.0 (the "License");
+(Full Apache License 2.0 text is included in Section 3 above.)
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 

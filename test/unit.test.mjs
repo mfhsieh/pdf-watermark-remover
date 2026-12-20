@@ -103,10 +103,17 @@ test('maskContentStream: preserves exact length and masks literals, hex, comment
     const maskedNames = ctx.maskContentStream(nameTokenStream);
     assert.equal(maskedNames, nameTokenStream, '/BI /Q /EMC 不應被當成 inline image 或算符遮罩');
 
-    // 未閉合的 BI ... ID（找不到 EI）不應盲目遮罩到串流結尾
-    const unclosedBi = 'BI /W 1 /H 1 ID abc /Fm0 Do';
+    // 未閉合的 BI ... ID（找不到 EI）不應盲目遮罩到串流結尾，且多個無 EI token 不得 O(n²) 卡住
+    const unclosedBi = 'BI /W 1 /H 1 ID abc '.repeat(50) + '/Fm0 Do';
     const maskedUnclosed = ctx.maskContentStream(unclosedBi);
     assert.ok(maskedUnclosed.includes('/Fm0 Do'), '未閉合的 inline image 不應把後續指令全部遮罩');
+
+    // decodePdfNameHex 與 buildPdfNameRegexFragment：分隔符與空白僅允許 #XX 編碼，不跨 token 誤配
+    assert.equal(ctx.decodePdfNameHex('Key#20Name'), 'Key Name');
+    const frag = ctx.buildPdfNameRegexFragment('Key Name');
+    const fragRe = new RegExp('/' + frag + '\\s+Do\\b');
+    assert.equal(fragRe.test('/Key#20Name Do'), true);
+    assert.equal(fragRe.test('/Key Name Do'), false, '空白在 PDF 名稱中只能以 #20 出現，不得跨 token 匹配');
 });
 
 test('isSuspectContentText & isSuspectKeyName: word boundary, inline image stripping, and default keys', () => {
@@ -116,10 +123,14 @@ test('isSuspectContentText & isSuspectKeyName: word boundary, inline image strip
     assert.ok(!state.DEFAULT_KEY_KEYWORDS.includes('wm'), '預設鍵名清單應移除 wm');
     assert.ok(!state.DEFAULT_KEY_KEYWORDS.includes('copy'), '預設鍵名清單應移除 copy');
 
-    // 詞邊界：international 不應命中 internal
+    // 詞邊界：international 不應命中 internal；自訂 copy 不應命中 copyright
     assert.equal(ctx.isSuspectContentText('(international conference) Tj'), false);
     assert.equal(ctx.isSuspectContentText('(internal memo) Tj'), true);
     assert.equal(ctx.isSuspectContentText('(CONFIDENTIAL)Tj'), true);
+    ctx.saveGlobalKeywords(['watermark'], ['copy'], 0.5, 0.8, 72);
+    assert.equal(ctx.isSuspectContentText('(Copyright 2026) Tj'), false);
+    assert.equal(ctx.isSuspectContentText('(DO NOT COPY) Tj'), true);
+    ctx.saveGlobalKeywords(['watermark'], ['watermark', 'internal', 'confidential'], 0.5, 0.8, 72);
 
     // Inline image 內藏 watermark 不應誤判
     assert.equal(ctx.isSuspectContentText('BT (Hello) Tj ET\nBI /W 3 /H 1 /CS /RGB /BPC 8 ID watermark EI'), false);

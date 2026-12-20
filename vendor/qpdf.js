@@ -1,3 +1,8 @@
+/*!
+ * qpdf-wasm-esm-embedded@1.1.1 (Apache-2.0)
+ * Modified per Apache-2.0 Section 4(b): adapted import.meta.url and ESM export for offline file:// script loading.
+ * Full license terms: vendor/THIRD_PARTY_LICENSES.txt
+ */
 
 var qpdf = (() => {
   var _scriptDir = (typeof document !== "undefined" && document.currentScript ? document.currentScript.src : "");
