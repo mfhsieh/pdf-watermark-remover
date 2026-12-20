@@ -14,40 +14,24 @@
         <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-Hant" />
         <meta name="theme-color" content="#2f6beb" />
 
-        <!-- 內容安全策略 (CSP)：嚴格限制資源載入來源，防禦 XSS 與惡意注入攻擊 -->
+        <!-- 內容安全策略 (CSP)：嚴格限制資源載入來源，全部依賴皆由本地 vendor 託管，防禦 XSS 與供應鏈攻擊 -->
         <meta
             http-equiv="Content-Security-Policy"
-            content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-vvt4KWwuNr51XfE5m+hzeNEGhiOfZzG97ccfqGsPwvE=' https://cdn.jsdelivr.net; style-src 'self'; img-src 'self' blob: data:; frame-src 'self' blob:; connect-src 'self' data: blob: https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests;"
+            content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-vvt4KWwuNr51XfE5m+hzeNEGhiOfZzG97ccfqGsPwvE='; style-src 'self'; img-src 'self' blob: data:; frame-src 'self' blob:; connect-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests;"
         />
         <title>PDF 浮水印清除工具</title>
 
         <!-- ========================================== -->
-        <!-- [Dependencies] 第三方核心函式庫與 Polyfill   -->
+        <!-- [Dependencies] 第三方核心函式庫與 Polyfill（本地離線託管） -->
         <!-- ========================================== -->
         <!-- PDF-Lib：負責 PDF 檔案的解析與二進位結構操作 -->
-        <script
-            src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"
-            integrity="sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI"
-            crossorigin="anonymous"
-        ></script>
+        <script src="vendor/pdf-lib.min.js"></script>
         <!-- pako：負責將修改後的內容串流進行 zlib 壓縮，以縮小產生的 PDF 體積 -->
-        <script
-            src="https://cdn.jsdelivr.net/npm/pako@2.1.0/dist/pako.min.js"
-            integrity="sha384-rNlaE5fs9dGIjmxWDALQh/RBAaGRYT5ChrzHo6tRfgrZ36iRFAiquP5g41Jsv+0j"
-            crossorigin="anonymous"
-        ></script>
+        <script src="vendor/pako.min.js"></script>
         <!-- 舊環境支援：設定與載入 TextEncoding 以支援 Big5 等非標準編碼 -->
         <script src="js/polyfill-config.js"></script>
-        <script
-            src="https://cdn.jsdelivr.net/npm/text-encoding@0.7.0/lib/encoding-indexes.js"
-            integrity="sha384-35I7P//wj0Kh7Kr25/CARCixpda3YoU/Jwg7zyw2KDbAaq0F0HbJjTfe8ft35k8S"
-            crossorigin="anonymous"
-        ></script>
-        <script
-            src="https://cdn.jsdelivr.net/npm/text-encoding@0.7.0/lib/encoding.min.js"
-            integrity="sha384-YIBe49Arf5FbMEY8fRRGbqrc8vZBBVsCdIZChA2S98AG0Tc3ypkSPf9Je1lMYmVm"
-            crossorigin="anonymous"
-        ></script>
+        <script src="vendor/encoding-indexes.js"></script>
+        <script src="vendor/encoding.min.js"></script>
         <!-- 還原原生 TextEncoder，避免影響 pdf-lib 與其他依賴 -->
         <script src="js/polyfill-config-after.js"></script>
 
@@ -65,7 +49,7 @@
         <div class="container">
             <!-- 頁面頭部標題區 -->
             <header>
-                <h1>PDF 浮水印清除工具 <span class="version-badge">v2.5.4</span></h1>
+                <h1>PDF 浮水印清除工具 <span class="version-badge">v2.5.5</span></h1>
                 <p>在瀏覽器端直接處理，檔案不會上傳至伺服器</p>
             </header>
 
@@ -172,6 +156,15 @@
                         >
                             ⚙
                         </button>
+                    </div>
+                    <!-- 徹底清除：使用 qpdf 回收孤兒物件（預設開啟，隱私優先） -->
+                    <div class="option-row option-row-divider" id="optionRowDeepClean">
+                        <label
+                            title="使用內建 QPDF 引擎重寫輸出檔，物理回收已刪除的孤兒物件並縮小體積；若處理大檔或特殊表單異常時可取消勾選"
+                        >
+                            <input type="checkbox" id="deepCleanOrphans" checked />
+                            徹底清除（回收已刪除物件並縮小檔案）
+                        </label>
                     </div>
                 </div>
 
