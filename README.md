@@ -1,10 +1,10 @@
 # PDF 浮水印清除工具
-[![Version](https://img.shields.io/badge/version-2.5.5-blue.svg)](https://github.com/mfhsieh/pdf-watermark-remover/)
+[![Version](https://img.shields.io/badge/version-2.5.6-blue.svg)](https://github.com/mfhsieh/pdf-watermark-remover/)
 [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-Hant)
 
 > 🚀 **100% 前端執行，守護您的文件隱私**
 >
-> [→ 線上使用](https://mfhsieh.github.io/pdf-watermark-remover/) | [→ 下載個人使用版本](dist/pdf-watermark-remover-v2.5.5.zip)
+> [→ 線上使用](https://mfhsieh.github.io/pdf-watermark-remover/) | [→ 下載個人使用版本](dist/pdf-watermark-remover-v2.5.6.zip)
 
 ## 📌 專案簡介
 
@@ -43,8 +43,8 @@
 - **密碼驗證與跨檔案沿用**：若文件設有開啟密碼，會彈窗詢問。驗證成功後的密碼暫存於記憶體（不落地儲存），接續處理密碼相同的檔案時可自動套用。
 
 ### 5. 資安防護與效能優化
-- **純前端架構、本地依賴與 CSP 防護**：檔案不經任何伺服器上傳，100% 於本地端處理；所有第三方依賴皆本地託管於 `vendor/`，CSP 徹底移除外部 CDN 來源，並全面禁用危險的 DOM 操作。
-- **徹底清除（孤兒物件物理回收）**：清除後預設透過內建離線 `qpdf-wasm` 重寫輸出檔，物理移除已解除參照的孤兒物件並縮小體積（可手動取消勾選，失敗時自動回退為標準輸出）。
+- **純前端架構、本地依賴與 CSP 防護**：檔案不經任何伺服器上傳，100% 於本地端處理；所有第三方依賴皆本地託管於 `vendor/`，CSP 徹底移除外部 CDN 來源，所有動態內容均經跳脫或以安全 DOM API 寫入，避免 XSS 注入。
+- **徹底清除（孤兒物件物理回收）**：清除後預設透過內建離線 `qpdf-wasm` 重寫輸出檔，物理移除已解除參照的孤兒物件並通常可縮小體積（可手動取消勾選，輸出經驗證不符或異常時自動回退為標準輸出）。
 - **預覽記憶體釋放**：關閉預覽彈窗時立即執行 `URL.revokeObjectURL()`，避免頻繁預覽大型檔案造成記憶體積壓。
 - **輸出檔案體積最佳化**：修改後的頁面內容串流 (Content Stream) 支援自動透過 `pako` 進行 Zlib/Deflate 重新壓縮，大幅減少輸出的 PDF 體積。
 - **DOM 節點快取**：集中快取主要 DOM 節點，減少重複遍歷的效能耗損。

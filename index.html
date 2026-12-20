@@ -17,7 +17,7 @@
         <!-- 內容安全策略 (CSP)：嚴格限制資源載入來源，全部依賴皆由本地 vendor 託管，防禦 XSS 與供應鏈攻擊 -->
         <meta
             http-equiv="Content-Security-Policy"
-            content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-vvt4KWwuNr51XfE5m+hzeNEGhiOfZzG97ccfqGsPwvE='; style-src 'self'; img-src 'self' blob: data:; frame-src 'self' blob:; connect-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests;"
+            content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; frame-src 'self' blob:; connect-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests;"
         />
         <title>PDF 浮水印清除工具</title>
 
@@ -49,7 +49,7 @@
         <div class="container">
             <!-- 頁面頭部標題區 -->
             <header>
-                <h1>PDF 浮水印清除工具 <span class="version-badge">v2.5.5</span></h1>
+                <h1>PDF 浮水印清除工具 <span class="version-badge">v2.5.6</span></h1>
                 <p>在瀏覽器端直接處理，檔案不會上傳至伺服器</p>
             </header>
 
@@ -543,6 +543,9 @@
                             </div>
                         </div>
 
+                        <p id="transparencyExtremeWarn" class="keywords-hint warning-badge hidden">
+                            ⚠️ 注意：門檻設為 1 時將預選所有延伸圖形狀態物件（包含完全不透明的正文設定）。
+                        </p>
                         <p class="keywords-hint">
                             <span class="hint-primary">適用策略：</span>延伸圖形狀態 (ExtGState)。
                         </p>
@@ -590,6 +593,9 @@
                             </div>
                         </div>
 
+                        <p id="heuristicExtremeWarn" class="keywords-hint warning-badge hidden">
+                            ⚠️ 注意：門檻設為 0 時將預選所有曾被繪製的表單與影像物件（總頁數達 4 頁以上）。
+                        </p>
                         <p class="keywords-hint">
                             <span class="hint-primary">適用策略：</span>表單外部物件 (Form XObject) 與影像外部物件
                             (Image XObject)。
